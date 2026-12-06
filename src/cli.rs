@@ -117,6 +117,9 @@ pub struct Cli {
     /// List all macros
     #[clap(long)]
     pub list_macros: bool,
+    /// Show F10.3 performance governance status and budgets (zero model wakeup)
+    #[clap(long)]
+    pub perf_status: bool,
     /// Input text
     #[clap(trailing_var_arg = true)]
     text: Vec<String>,

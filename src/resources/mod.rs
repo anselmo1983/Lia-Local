@@ -264,6 +264,10 @@ impl ResourceController {
         persist_state_atomic(&self.state_file, &guard)
     }
 
+    pub fn current_state(&self) -> ResourceState {
+        self.inner.lock().state
+    }
+
     pub fn recent_events(&self) -> Vec<ResourceEvent> {
         self.inner.lock().events.clone()
     }

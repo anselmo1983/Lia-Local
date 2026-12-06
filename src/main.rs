@@ -4,6 +4,7 @@ mod config;
 mod federation;
 mod function;
 mod knowledge;
+mod perf;
 mod rag;
 mod render;
 mod repl;
@@ -261,16 +262,25 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         println!("{}", serde_json::to_string_pretty(&plan)?);
         return Ok(());
     }
+    if cli.perf_status {
+        let gov = crate::perf::PerformanceGovernor::new();
+        let snap = gov.status_snapshot(crate::resources::ResourceState::IdleLocal);
+        println!("{}", serde_json::to_string_pretty(&snap)?);
+        return Ok(());
+    }
     {
         let cfg = config.read();
-        if let Ok(fed) = cfg.federation_client() {
-            let spool_path = cfg.spool_file();
-            tokio::spawn(async move {
-                let drained = fed.drain_spool(&spool_path).await;
-                if drained > 0 {
-                    info!("Drained {drained} pending memory summary item(s) to CT112");
-                }
-            });
+        let spool_path = cfg.spool_file();
+        let has_pending_spool = spool_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
+        if has_pending_spool {
+            if let Ok(fed) = cfg.federation_client() {
+                tokio::spawn(async move {
+                    let drained = fed.drain_spool(&spool_path).await;
+                    if drained > 0 {
+                        info!("Drained {drained} pending memory summary item(s) to CT112");
+                    }
+                });
+            }
         }
     }
     if cli.list_sessions {

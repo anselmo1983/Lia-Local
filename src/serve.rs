@@ -76,6 +76,7 @@ struct Server {
     session_token: String,
     resources: crate::resources::ResourceController,
     capability_history: Arc<parking_lot::Mutex<Vec<crate::federation::CapabilityExecutionRecord>>>,
+    perf: crate::perf::PerformanceGovernor,
 }
 
 impl Server {
@@ -129,6 +130,7 @@ impl Server {
             session_token,
             resources,
             capability_history: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            perf: crate::perf::PerformanceGovernor::new(),
         }
     }
 
@@ -178,7 +180,8 @@ impl Server {
             || path.starts_with("/v1/federation/")
             || path.starts_with("/v1/resources/")
             || path.starts_with("/v1/capabilities/")
-            || path.starts_with("/v1/knowledge/");
+            || path.starts_with("/v1/knowledge/")
+            || path.starts_with("/v1/performance/");
 
         if method == Method::OPTIONS {
             let mut res = Response::default();
@@ -189,6 +192,8 @@ impl Server {
             return Ok(res);
         }
 
+        let exec_path = crate::perf::ExecutionPath::classify_route(path);
+        self.perf.record_path(exec_path);
         let mut status = StatusCode::OK;
         let res = if is_protected_route {
             if let Err((auth_status, msg)) = self.authorize_protected_request(req.headers()) {
@@ -250,6 +255,10 @@ impl Server {
                 self.knowledge_curate_api(req, &mut status).await
             } else if path == "/v1/knowledge/cleanup/dry-run" && method == Method::POST {
                 self.knowledge_cleanup_dry_run_api(req).await
+            } else if path == "/v1/performance/status" && method == Method::GET {
+                self.performance_status_api()
+            } else if path == "/v1/performance/cache/invalidate" && method == Method::POST {
+                self.performance_cache_invalidate_api()
             } else {
                 status = StatusCode::NOT_FOUND;
                 Err(anyhow!("Not Found"))
@@ -293,6 +302,9 @@ impl Server {
             }
         };
         *res.status_mut() = status;
+        if let Ok(hv) = http::HeaderValue::from_str(exec_path.as_header_value()) {
+            res.headers_mut().insert("X-Lia-Execution-Path", hv);
+        }
         if is_protected_route {
             set_security_headers(&mut res);
         } else {
@@ -640,13 +652,39 @@ impl Server {
     }
 
     async fn federation_status_api(&self) -> Result<AppResponse> {
+        if let Some(cached) = self.perf.cache_get("federation_status") {
+            let res = Response::builder()
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("X-Lia-Cache", "HIT")
+                .body(Full::new(Bytes::from(cached.to_string())).boxed())?;
+            return Ok(res);
+        }
         let spool_path = self.config.spool_file();
         let pending_spool = std::fs::read_to_string(&spool_path)
             .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count())
             .unwrap_or(0);
-        let (online, base_url) = match self.config.federation_client() {
-            Ok(fed) => (fed.health_check().await, fed.base_url().to_string()),
-            Err(_) => (false, String::new()),
+        let (online, base_url, circuit_open) = if !self.perf.allow_federated_call() {
+            (
+                false,
+                self.config
+                    .federation_client()
+                    .map(|f| f.base_url().to_string())
+                    .unwrap_or_default(),
+                true,
+            )
+        } else {
+            match self.config.federation_client() {
+                Ok(fed) => {
+                    let ok = fed.health_check().await;
+                    if ok {
+                        self.perf.record_federated_success();
+                    } else {
+                        self.perf.record_federated_failure();
+                    }
+                    (ok, fed.base_url().to_string(), false)
+                }
+                Err(_) => (false, String::new(), false),
+            }
         };
         let data = json!({
             "online": online,
@@ -654,9 +692,16 @@ impl Server {
             "default_mode": self.config.cognitive_mode().as_str(),
             "auto_ingest": self.config.federation_auto_ingest,
             "pending_spool": pending_spool,
+            "circuit_open": circuit_open,
         });
+        self.perf.cache_set(
+            "federation_status",
+            data.clone(),
+            std::time::Duration::from_secs(crate::perf::CACHE_TTL_FEDERATION_STATUS_SECS),
+        );
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
+            .header("X-Lia-Cache", "MISS")
             .body(Full::new(Bytes::from(data.to_string())).boxed())?;
         Ok(res)
     }
@@ -873,6 +918,27 @@ impl Server {
     }
 
     async fn federation_sync_api(&self) -> Result<AppResponse> {
+        if let Some(reason) = self
+            .perf
+            .should_suspend_background(self.resources.current_state())
+        {
+            let data = json!({
+                "drained": 0,
+                "suspended": true,
+                "reason": reason,
+                "persistence_state": "deferred_for_priority_workload",
+            });
+            let res = Response::builder()
+                .header("Content-Type", "application/json; charset=utf-8")
+                .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+            return Ok(res);
+        }
+        let Some(_permit) = self
+            .perf
+            .try_acquire_permit(crate::perf::ExecutionPath::BackgroundPath)
+        else {
+            bail!("BACKPRESSURE_LIMIT: background sync concurrency limit reached");
+        };
         let spool_path = self.config.spool_file();
         let identity = crate::federation::FederationIdentity::from_config(
             self.config.federation_profile.as_deref(),
@@ -921,10 +987,24 @@ impl Server {
     }
 
     async fn resources_status_api(&self) -> Result<AppResponse> {
+        if let Some(cached) = self.perf.cache_get("resources_status") {
+            let res = Response::builder()
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("X-Lia-Cache", "HIT")
+                .body(Full::new(Bytes::from(cached.to_string())).boxed())?;
+            return Ok(res);
+        }
         let snap = self.resources.status().await;
+        let val = serde_json::to_value(&snap)?;
+        self.perf.cache_set(
+            "resources_status",
+            val.clone(),
+            std::time::Duration::from_secs(crate::perf::CACHE_TTL_RESOURCES_STATUS_SECS),
+        );
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
-            .body(Full::new(Bytes::from(serde_json::to_string(&snap)?)).boxed())?;
+            .header("X-Lia-Cache", "MISS")
+            .body(Full::new(Bytes::from(val.to_string())).boxed())?;
         Ok(res)
     }
 
@@ -943,6 +1023,7 @@ impl Server {
         let drain_ms = body["drain_timeout_ms"].as_u64().unwrap_or(10_000);
         info!("AUDIT resource_release requested drain_timeout_ms={drain_ms}");
         let snap = self.resources.release_resources(drain_ms).await?;
+        self.perf.cache_invalidate("resources_status");
         info!(
             "AUDIT resource_release completed state={} reclaimed_vram_mib={}",
             snap.state, snap.last_reclaimed_vram_mib
@@ -1015,15 +1096,60 @@ impl Server {
     }
 
     async fn capabilities_discover_api(&self) -> Result<AppResponse> {
+        if let Some(cached) = self.perf.cache_get("capabilities_discover") {
+            let res = Response::builder()
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("X-Lia-Cache", "HIT")
+                .body(Full::new(Bytes::from(cached.to_string())).boxed())?;
+            return Ok(res);
+        }
+        let Some(_permit) = self
+            .perf
+            .try_acquire_permit(crate::perf::ExecutionPath::FederatedPath)
+        else {
+            bail!("BACKPRESSURE_LIMIT: federated discovery concurrency limit reached");
+        };
         let identity = crate::federation::FederationIdentity::from_config(
             self.config.federation_profile.as_deref(),
             self.config.federation_namespace.as_deref(),
         );
         let fed = self.config.federation_client()?;
         let catalog = fed.discover_capabilities(&identity).await;
+        let val = serde_json::to_value(&catalog)?;
+        if catalog.online {
+            self.perf.record_federated_success();
+            self.perf.cache_set(
+                "capabilities_discover",
+                val.clone(),
+                std::time::Duration::from_secs(crate::perf::CACHE_TTL_CAPABILITIES_DISCOVER_SECS),
+            );
+        } else {
+            self.perf.record_federated_failure();
+        }
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
-            .body(Full::new(Bytes::from(serde_json::to_string(&catalog)?)).boxed())?;
+            .header("X-Lia-Cache", "MISS")
+            .body(Full::new(Bytes::from(val.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    fn performance_status_api(&self) -> Result<AppResponse> {
+        let data = self.perf.status_snapshot(self.resources.current_state());
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    fn performance_cache_invalidate_api(&self) -> Result<AppResponse> {
+        let cleared = self.perf.cache_invalidate_all();
+        let data = json!({
+            "cleared_entries": cleared,
+            "status": "ok",
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
         Ok(res)
     }
 
@@ -1230,6 +1356,7 @@ impl Server {
                 return Ok(res);
             }
         };
+        let _fast_path_guard = self.perf.enter_fast_path_inference();
         let req_body = req.collect().await?.to_bytes();
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;

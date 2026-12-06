@@ -2906,8 +2906,6 @@
               this.roles = [{ name: "", prompt: "" }, ...roles.filter(v => !!v.prompt)];
             }).catch(() => { }),
             this.loadSessions(),
-            this.loadFederationStatus(),
-            this.loadResourceStatus(),
           ]);
 
           if (modelsFailed) {

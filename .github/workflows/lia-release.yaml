@@ -33,6 +33,8 @@ jobs:
           bash -n scripts/lia-local-ai
           bash -n scripts/build-release.sh
           bash -n scripts/install-lia-local-ai.sh
+          bash -n scripts/s04-perf-gate.sh
+          ./scripts/s04-perf-gate.sh
 
       - name: Run synthetic lifecycle & distribution test suite
         run: python3 scripts/test_lia_local_ai.py
