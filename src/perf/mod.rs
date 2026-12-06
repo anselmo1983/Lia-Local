@@ -280,7 +280,7 @@ impl PerformanceGovernor {
     pub fn should_suspend_background(&self, resource_state: ResourceState) -> Option<&'static str> {
         if matches!(
             resource_state,
-            ResourceState::StudioReserved | ResourceState::Releasing | ResourceState::Draining
+            ResourceState::StudioReserved | ResourceState::Unloading | ResourceState::Draining
         ) {
             self.background_suspensions.fetch_add(1, Ordering::Relaxed);
             return Some("RESOURCE_CONTROLLER_RESERVED");
@@ -357,7 +357,7 @@ impl PerformanceGovernor {
         let fast_inflight = self.fast_path_inflight.load(Ordering::SeqCst);
         let bg_suspended = matches!(
             resource_state,
-            ResourceState::StudioReserved | ResourceState::Releasing | ResourceState::Draining
+            ResourceState::StudioReserved | ResourceState::Unloading | ResourceState::Draining
         ) || fast_inflight > 0;
 
         json!({
@@ -479,7 +479,7 @@ mod tests {
     fn test_background_suspension_under_fast_path_and_studio_reserve() {
         let gov = PerformanceGovernor::new();
         assert!(gov
-            .should_suspend_background(ResourceState::IdleLocal)
+            .should_suspend_background(ResourceState::Available)
             .is_none());
         assert_eq!(
             gov.should_suspend_background(ResourceState::StudioReserved),
@@ -487,12 +487,12 @@ mod tests {
         );
         let _guard = gov.enter_fast_path_inference();
         assert_eq!(
-            gov.should_suspend_background(ResourceState::IdleLocal),
+            gov.should_suspend_background(ResourceState::Available),
             Some("FAST_PATH_ACTIVE_INFERENCE")
         );
         drop(_guard);
         assert!(gov
-            .should_suspend_background(ResourceState::IdleLocal)
+            .should_suspend_background(ResourceState::Available)
             .is_none());
     }
 }

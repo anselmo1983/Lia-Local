@@ -264,7 +264,7 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
     }
     if cli.perf_status {
         let gov = crate::perf::PerformanceGovernor::new();
-        let snap = gov.status_snapshot(crate::resources::ResourceState::IdleLocal);
+        let snap = gov.status_snapshot(crate::resources::ResourceState::Available);
         println!("{}", serde_json::to_string_pretty(&snap)?);
         return Ok(());
     }
