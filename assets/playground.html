@@ -2489,6 +2489,29 @@
           </template>
 
           <div class="control">
+            <label for="cognitive_mode">
+              <span>Cognitive Mode</span>
+              <span class="control-hint" x-text="federationStatus.online ? ('CT112 Online' + (federationStatus.pendingSpool > 0 ? ' · ' + federationStatus.pendingSpool + ' queued' : '')) : 'Local / Offline'"></span>
+            </label>
+            <select id="cognitive_mode" x-model="settings.mode">
+              <option value="local">Local (Session)</option>
+              <option value="local-rag">Local RAG (Docs)</option>
+              <option value="memory">Memory (CT113 via CT112)</option>
+              <option value="research">Research (CT114 via CT112)</option>
+              <option value="systemone">SystemOne (CT112)</option>
+              <option value="hybrid">Hybrid (Router)</option>
+            </select>
+          </div>
+
+          <div class="control" style="flex-direction: row; align-items: center; justify-content: space-between; gap: 8px;">
+            <label for="session_local_only" style="margin: 0; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+              <input type="checkbox" id="session_local_only" x-model="sessionLocalOnly" @change="if (selectSessionId) persistCurrentSession()" style="width: auto; margin: 0;">
+              <span>Local-only session</span>
+            </label>
+            <span class="control-hint" x-show="compressedCount > 0" x-text="compressedCount + ' compressed'" x-cloak></span>
+          </div>
+
+          <div class="control">
             <label for="rag">RAG</label>
             <select id="rag" x-model="settings.rag" :disabled="sessionMode">
               <template x-for="rag in rags" :key="rag">
@@ -2593,6 +2616,9 @@
     const ROLES_API = API_BASE + "/roles";
     const RAGS_API = API_BASE + "/rags";
     const SEARCH_RAG_API = API_BASE + "/rags/search";
+    const SESSIONS_API = API_BASE + "/sessions";
+    const FEDERATION_STATUS_API = API_BASE + "/federation/status";
+    const FEDERATION_CONTEXT_API = API_BASE + "/federation/context";
 
     document.addEventListener("alpine:init", () => {
       setupMarked();
@@ -2613,6 +2639,7 @@
       let msgIdx = 0;
       let defaultSettings = {
         model: QUERY.model || "default",
+        mode: QUERY.mode || "local",
         rag: QUERY.rag || "",
         role: QUERY.role || "",
         prompt: "",
@@ -2639,7 +2666,14 @@
         sessionMode: false,
         sessionTitle: "",
         selectSessionId: null,
+        sessionLocalOnly: false,
+        compressedCount: 0,
         sessions: [],
+        federationStatus: {
+          online: false,
+          pendingSpool: 0,
+          systemoneUrl: "",
+        },
         theme: document.documentElement.getAttribute("data-theme") || "dark",
         sessionsRailOpen: window.innerWidth >= 1100,
         inspectorOpen: false,
@@ -2707,6 +2741,8 @@
             fetchJSON(ROLES_API).then(roles => {
               this.roles = [{ name: "", prompt: "" }, ...roles.filter(v => !!v.prompt)];
             }).catch(() => { }),
+            this.loadSessions(),
+            this.loadFederationStatus(),
           ]);
 
           if (modelsFailed) {
@@ -3060,18 +3096,167 @@
           this.sessionMode = false;
           this.sessionTitle = "";
           this.selectSessionId = null;
+          this.sessionLocalOnly = false;
+          this.compressedCount = 0;
           this.resetPerf();
 
           this.focusInput();
         },
 
-        handleSelectSession(id) {
+        async loadSessions() {
+          try {
+            const res = await fetch(SESSIONS_API, { headers: getHeaders() });
+            if (!res.ok) return;
+            const payload = await res.json();
+            const list = Array.isArray(payload?.data) ? payload.data : [];
+            this.sessions = list.map(item => ({
+              id: item.id,
+              name: item.name,
+              sessionTitle: item.title || item.name,
+              model: item.model || "",
+              messageCount: item.message_count || 0,
+              compressedCount: item.compressed_count || 0,
+              localOnly: !!item.local_only,
+              updatedAt: item.updated_at || "",
+              fromServer: true,
+            }));
+          } catch (err) {
+            console.warn("Failed to load native sessions", err);
+          }
+        },
+
+        async loadFederationStatus() {
+          try {
+            const res = await fetch(FEDERATION_STATUS_API, { headers: getHeaders() });
+            if (!res.ok) return;
+            const data = await res.json();
+            this.federationStatus = {
+              online: !!data.online,
+              pendingSpool: data.pending_spool || 0,
+              systemoneUrl: data.systemone_url || "",
+            };
+            if (!QUERY.mode && data.default_mode) {
+              this.settings.mode = data.default_mode;
+            }
+          } catch {
+            this.federationStatus.online = false;
+          }
+        },
+
+        generateSessionName() {
+          const now = new Date();
+          const pad = n => String(n).padStart(2, "0");
+          const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+          const slug = (this.sessionTitle || "chat")
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 32) || "chat";
+          return `web-${stamp}-${slug}`;
+        },
+
+        async persistCurrentSession() {
+          const validMessages = [];
+          for (const msg of this.messages) {
+            if (msg.state === "failed" || msg.state === "loading") continue;
+            if (!msg.content && msg.role === "assistant") continue;
+            validMessages.push({
+              role: msg.role,
+              content: msg.content,
+            });
+          }
+          if (validMessages.length === 0) return;
+          const sessionName = this.selectSessionId || this.generateSessionName();
+          try {
+            const res = await fetch(`${SESSIONS_API}/${encodeURIComponent(sessionName)}`, {
+              method: "PUT",
+              headers: getHeaders(),
+              body: JSON.stringify({
+                model: this.settings.model,
+                temperature: this.settings.temperature,
+                top_p: this.settings.top_p,
+                role: this.settings.role,
+                local_only: this.sessionLocalOnly,
+                messages: validMessages,
+              }),
+            });
+            if (!res.ok) return;
+            const saved = await res.json();
+            this.selectSessionId = saved.id || sessionName;
+            await this.loadSessions();
+            if (saved.needs_compress) {
+              toast("Compressing session context…");
+              fetch(`${SESSIONS_API}/${encodeURIComponent(this.selectSessionId)}/compress`, {
+                method: "POST",
+                headers: getHeaders(),
+              })
+                .then(r => r.ok ? r.json() : null)
+                .then(data => {
+                  if (data?.compressed) {
+                    this.compressedCount = data.compressed_count || this.compressedCount + 1;
+                    toast("Session compressed & synced");
+                    this.loadSessions();
+                  }
+                })
+                .catch(() => { });
+            }
+          } catch (err) {
+            console.warn("Failed to persist session", err);
+          }
+        },
+
+        async handleSelectSession(id) {
           const session = this.sessions.find(v => v.id === id);
           if (!session || id === this.selectSessionId) {
             this.showModal = "";
             if (window.innerWidth < 1100) this.sessionsRailOpen = false;
             this.focusInput();
             return;
+          }
+          if (session.fromServer) {
+            try {
+              const res = await fetch(`${SESSIONS_API}/${encodeURIComponent(id)}`, { headers: getHeaders() });
+              if (!res.ok) throw new Error("Failed to load session");
+              const data = await res.json();
+              if (this.asking) {
+                this.askAbortController?.abort();
+              }
+              this.messages = (data.messages || []).map((m, idx) => {
+                const content = typeof m.content === "string"
+                  ? m.content
+                  : Array.isArray(m.content)
+                    ? m.content.map(p => p.text || "").join("\n")
+                    : "";
+                return {
+                  id: ++msgIdx + idx,
+                  role: m.role,
+                  content,
+                  html: renderMarkdown(content),
+                  state: "succeed",
+                  error: "",
+                };
+              });
+              if (data.model && this.models.find(m => m.id === data.model)) {
+                this.settings.model = data.model;
+              }
+              this.settings.temperature = data.temperature ?? null;
+              this.settings.top_p = data.top_p ?? null;
+              this.settings.role = data.role || "";
+              this.sessionLocalOnly = !!data.local_only;
+              this.compressedCount = data.compressed_count || 0;
+              this.sessionMode = this.messages.length > 0;
+              this.sessionTitle = session.sessionTitle || data.name;
+              this.selectSessionId = data.id;
+              this.showModal = "";
+              this.resetPerf();
+              if (window.innerWidth < 1100) this.sessionsRailOpen = false;
+              this.$nextTick(() => this.autoScrollChatBodyToBottom());
+              return;
+            } catch (err) {
+              toast("Could not load session from disk");
+              console.error(err);
+              return;
+            }
           }
           this.handleNewChat();
           this.settings = session.settings;
@@ -3135,10 +3320,46 @@
             throughputLabel: "—",
           };
           try {
-            if (this.settings.rag) {
-              const message = body.messages[body.messages.length - 1];
-              if (message.role === "user" && typeof message.content === "string") {
-                message.content = await this.searchRag(this.settings.rag, message.content);
+            const lastUserMsg = body.messages[body.messages.length - 1];
+            const rawQuery = (lastUserMsg?.role === "user" && typeof lastUserMsg.content === "string")
+              ? lastUserMsg.content
+              : "";
+            let ragContext = "";
+            let fedContext = "";
+
+            if (this.settings.rag && rawQuery) {
+              ragContext = await this.searchRag(this.settings.rag, rawQuery);
+            }
+            if (["memory", "research", "systemone", "hybrid"].includes(this.settings.mode) && rawQuery) {
+              try {
+                const fedRes = await fetch(FEDERATION_CONTEXT_API, {
+                  method: "POST",
+                  headers: getHeaders(),
+                  signal: this.askAbortController.signal,
+                  body: JSON.stringify({
+                    mode: this.settings.mode,
+                    query: rawQuery,
+                    model: this.settings.model,
+                  }),
+                });
+                if (fedRes.ok) {
+                  const fedData = await fedRes.json();
+                  this.federationStatus.online = fedData?.status?.state === "online";
+                  if (fedData?.context) {
+                    fedContext = fedData.context;
+                  }
+                }
+              } catch {
+                this.federationStatus.online = false;
+              }
+            }
+            if (lastUserMsg && rawQuery) {
+              if (ragContext && fedContext) {
+                lastUserMsg.content = `${fedContext}\n\n---\n\n${ragContext}`;
+              } else if (ragContext) {
+                lastUserMsg.content = ragContext;
+              } else if (fedContext) {
+                lastUserMsg.content = `Use the following federated context when relevant to answer the user's question:\n\n${fedContext}\n\nUser question:\n${rawQuery}`;
               }
             }
             const stream = await fetchChatCompletions(CHAT_COMPLETIONS_URL, body, this.askAbortController.signal);
@@ -3192,6 +3413,7 @@
           }
           if (succeed) {
             this.sessionMode = true;
+            await this.persistCurrentSession();
           }
           this.asking = false;
         },

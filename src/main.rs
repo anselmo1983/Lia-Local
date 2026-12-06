@@ -1,6 +1,7 @@
 mod cli;
 mod client;
 mod config;
+mod federation;
 mod function;
 mod rag;
 mod render;
@@ -133,6 +134,25 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         }
         if let Some(rag) = &cli.rag {
             Config::use_rag(&config, Some(rag), abort_signal.clone()).await?;
+        }
+    }
+    if let Some(mode) = &cli.mode {
+        let parsed = mode.parse::<crate::federation::CognitiveMode>()?;
+        config.write().set_cognitive_mode(parsed);
+    }
+    if cli.local_only {
+        config.write().set_session_local_only(true);
+    }
+    {
+        let cfg = config.read();
+        if let Ok(fed) = cfg.federation_client() {
+            let spool_path = cfg.spool_file();
+            tokio::spawn(async move {
+                let drained = fed.drain_spool(&spool_path).await;
+                if drained > 0 {
+                    info!("Drained {drained} pending memory summary item(s) to CT112");
+                }
+            });
         }
     }
     if cli.list_sessions {

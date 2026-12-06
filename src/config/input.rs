@@ -196,11 +196,59 @@ impl Input {
         if self.text.is_empty() {
             return Ok(());
         }
-        let rag = self.config.read().rag.clone();
+        let (rag, mode, fed_res) = {
+            let cfg = self.config.read();
+            (
+                cfg.rag.clone(),
+                cfg.cognitive_mode(),
+                cfg.federation_client(),
+            )
+        };
+        let budget = crate::federation::TokenBudget::for_context_window(
+            self.role().model().max_input_tokens(),
+        );
+
+        let mut rag_block: Option<String> = None;
         if let Some(rag) = rag {
-            let result = Config::search_rag(&self.config, &rag, &self.text, abort_signal).await?;
-            self.patched_text = Some(result);
+            let result =
+                Config::search_rag(&self.config, &rag, &self.text, abort_signal.clone()).await?;
+            let budgeted =
+                crate::federation::truncate_to_token_budget(&result, budget.local_rag_tokens);
+            rag_block = Some(budgeted);
             self.rag_name = Some(rag.name().to_string());
+        }
+
+        let mut fed_block: Option<String> = None;
+        if mode.uses_federation() {
+            if let Ok(fed) = fed_res {
+                let res = fed.fetch_context(mode, &self.text, &budget).await;
+                if !res.text.is_empty() {
+                    fed_block = Some(res.text);
+                } else if res.status.state == "offline" {
+                    warn!(
+                        "Cognitive federation offline ({}); degrading to local context",
+                        res.status.detail.unwrap_or_default()
+                    );
+                }
+            }
+        }
+
+        match (rag_block, fed_block) {
+            (Some(rag_txt), Some(fed_txt)) => {
+                self.patched_text = Some(format!(
+                    "{fed_txt}\n\n---\n\n{rag_txt}"
+                ));
+            }
+            (Some(rag_txt), None) => {
+                self.patched_text = Some(rag_txt);
+            }
+            (None, Some(fed_txt)) => {
+                self.patched_text = Some(format!(
+                    "Use the following federated context when relevant to answer the user's question:\n\n{fed_txt}\n\nUser question:\n{}",
+                    self.text
+                ));
+            }
+            (None, None) => {}
         }
         Ok(())
     }

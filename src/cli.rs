@@ -33,6 +33,12 @@ pub struct Cli {
     /// Start a RAG
     #[clap(long)]
     pub rag: Option<String>,
+    /// Select cognitive mode (local, local-rag, memory, research, systemone, hybrid)
+    #[clap(long, value_name = "MODE")]
+    pub mode: Option<String>,
+    /// Keep current session strictly local (do not ingest summary into CT112)
+    #[clap(long)]
+    pub local_only: bool,
     /// Rebuild the RAG to sync document changes
     #[clap(long)]
     pub rebuild_rag: bool,

@@ -16,6 +16,10 @@ use std::sync::LazyLock;
 
 static RE_AUTONAME_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{8}T\d{6}-").unwrap());
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Session {
     #[serde(rename(serialize = "model", deserialize = "model"))]
@@ -28,6 +32,8 @@ pub struct Session {
     use_tools: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     save_session: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    local_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     compress_threshold: Option<usize>,
 
@@ -125,6 +131,84 @@ impl Session {
 
     pub fn save_session(&self) -> Option<bool> {
         self.save_session
+    }
+
+    pub fn local_only(&self) -> bool {
+        self.local_only
+    }
+
+    pub fn set_local_only(&mut self, value: bool) {
+        self.local_only = value;
+    }
+
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    pub fn compressed_messages(&self) -> &[Message] {
+        &self.compressed_messages
+    }
+
+    pub fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    pub fn temperature(&self) -> Option<f64> {
+        self.temperature
+    }
+
+    pub fn top_p(&self) -> Option<f64> {
+        self.top_p
+    }
+
+    pub fn update_from_api(
+        &mut self,
+        model_id: Option<String>,
+        temperature: Option<f64>,
+        top_p: Option<f64>,
+        role_name: Option<String>,
+        local_only: Option<bool>,
+        messages: Vec<Message>,
+    ) {
+        if let Some(m) = model_id {
+            if !m.trim().is_empty() {
+                self.model_id = m;
+            }
+        }
+        self.temperature = temperature;
+        self.top_p = top_p;
+        self.role_name = role_name.filter(|v| !v.trim().is_empty());
+        if let Some(lo) = local_only {
+            self.local_only = lo;
+        }
+        self.messages = messages;
+        self.dirty = true;
+        self.update_tokens();
+    }
+
+    pub fn summary_for_ingest(&self) -> Option<String> {
+        if self.local_only || self.name == TEMP_SESSION_NAME || self.messages.is_empty() {
+            return None;
+        }
+        let mut lines = Vec::new();
+        for msg in self.messages.iter().rev().take(8).rev() {
+            let role = match msg.role {
+                MessageRole::System => "system",
+                MessageRole::User => "user",
+                MessageRole::Assistant => "assistant",
+                MessageRole::Tool => "tool",
+            };
+            let text = msg.content.to_text();
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                lines.push(format!("{role}: {trimmed}"));
+            }
+        }
+        if lines.is_empty() {
+            None
+        } else {
+            Some(lines.join("\n"))
+        }
     }
 
     pub fn tokens(&self) -> usize {
@@ -438,9 +522,32 @@ impl Session {
 
         let content = serde_yaml::to_string(&self)
             .with_context(|| format!("Failed to serde session '{}'", self.name))?;
-        write(session_path, content).with_context(|| {
+        let parent = session_path.parent().unwrap_or_else(|| Path::new("."));
+        let tmp_name = format!(
+            ".{}.{}.tmp",
+            session_path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or("session"),
+            uuid::Uuid::new_v4()
+        );
+        let tmp_path = parent.join(tmp_name);
+        write(&tmp_path, content).with_context(|| {
             format!(
-                "Failed to write session '{}' to '{}'",
+                "Failed to write temp session '{}' to '{}'",
+                self.name,
+                tmp_path.display()
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp_path, session_path).with_context(|| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!(
+                "Failed to atomically move session '{}' to '{}'",
                 self.name,
                 session_path.display()
             )

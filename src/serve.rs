@@ -169,6 +169,30 @@ impl Server {
             self.list_rags()
         } else if path == "/v1/rags/search" {
             self.search_rag(req).await
+        } else if path == "/v1/sessions" && method == Method::GET {
+            self.list_sessions_api()
+        } else if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+            if let Some(name) = rest.strip_suffix("/compress") {
+                if method == Method::POST {
+                    self.compress_session_api(name).await
+                } else {
+                    status = StatusCode::METHOD_NOT_ALLOWED;
+                    Err(anyhow!("Method Not Allowed"))
+                }
+            } else if method == Method::GET {
+                self.get_session_api(rest)
+            } else if method == Method::PUT {
+                self.put_session_api(rest, req).await
+            } else if method == Method::DELETE {
+                self.delete_session_api(rest)
+            } else {
+                status = StatusCode::METHOD_NOT_ALLOWED;
+                Err(anyhow!("Method Not Allowed"))
+            }
+        } else if path == "/v1/federation/status" && method == Method::GET {
+            self.federation_status_api().await
+        } else if path == "/v1/federation/context" && method == Method::POST {
+            self.federation_context_api(req).await
         } else if path == "/playground" || path == "/playground.html" {
             self.playground_page()
         } else if path == "/arena" || path == "/arena.html" {
@@ -227,6 +251,260 @@ impl Server {
 
     fn list_rags(&self) -> Result<AppResponse> {
         let data = json!({ "data": self.rags });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    fn validate_session_name(raw: &str) -> Result<String> {
+        let decoded = urlencoding::decode(raw)
+            .map_err(|_| anyhow!("Invalid session name encoding"))?
+            .into_owned();
+        let name = decoded.trim();
+        if name.is_empty()
+            || name.len() > 128
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+            || name.chars().any(|c| c.is_control())
+        {
+            bail!("Invalid session name '{name}'");
+        }
+        Ok(name.to_string())
+    }
+
+    fn list_sessions_api(&self) -> Result<AppResponse> {
+        let names = self.config.list_sessions();
+        let mut items = Vec::new();
+        for name in names {
+            let path = self.config.session_file(&name);
+            let updated_at = std::fs::metadata(&path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .map(|t| chrono::DateTime::<Utc>::from(t).to_rfc3339());
+            let (model, message_count, compressed_count, local_only, title) =
+                match Session::load(&self.config, &name, &path) {
+                    Ok(session) => {
+                        let first_user = session
+                            .messages()
+                            .iter()
+                            .find(|m| m.role.is_user())
+                            .map(|m| m.content.to_text())
+                            .unwrap_or_default();
+                        let title = if first_user.trim().is_empty() {
+                            name.clone()
+                        } else {
+                            let s: String = first_user.trim().chars().take(60).collect();
+                            format!("{name} — {s}")
+                        };
+                        (
+                            session.model_id().to_string(),
+                            session.messages().len(),
+                            session.compressed_messages().len(),
+                            session.local_only(),
+                            title,
+                        )
+                    }
+                    Err(_) => (String::new(), 0, 0, false, name.clone()),
+                };
+            items.push(json!({
+                "id": name,
+                "name": name,
+                "title": title,
+                "model": model,
+                "message_count": message_count,
+                "compressed_count": compressed_count,
+                "local_only": local_only,
+                "updated_at": updated_at,
+            }));
+        }
+        items.sort_by(|a, b| {
+            let ta = a["updated_at"].as_str().unwrap_or("");
+            let tb = b["updated_at"].as_str().unwrap_or("");
+            tb.cmp(ta)
+        });
+        let data = json!({
+            "data": items,
+            "compress_threshold": self.config.compress_threshold,
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    fn get_session_api(&self, raw_name: &str) -> Result<AppResponse> {
+        let name = Self::validate_session_name(raw_name)?;
+        let path = self.config.session_file(&name);
+        if !path.is_file() {
+            bail!("Session '{name}' not found");
+        }
+        let session = Session::load(&self.config, &name, &path)?;
+        let data = json!({
+            "id": name,
+            "name": name,
+            "model": session.model_id(),
+            "temperature": session.temperature(),
+            "top_p": session.top_p(),
+            "role": session.role_name(),
+            "local_only": session.local_only(),
+            "tokens": session.tokens(),
+            "compress_threshold": self.config.compress_threshold,
+            "compressed_count": session.compressed_messages().len(),
+            "messages": session.messages(),
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn put_session_api(
+        &self,
+        raw_name: &str,
+        req: hyper::Request<Incoming>,
+    ) -> Result<AppResponse> {
+        let name = Self::validate_session_name(raw_name)?;
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid session json, {err}"))?;
+
+        let raw_messages = body["messages"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let messages = parse_messages(raw_messages)?;
+        let model_id = body["model"].as_str().map(|s| s.to_string());
+        let temperature = body["temperature"].as_f64();
+        let top_p = body["top_p"].as_f64();
+        let role_name = body["role"].as_str().map(|s| s.to_string());
+        let local_only = body["local_only"].as_bool();
+
+        let path = self.config.session_file(&name);
+        let mut session = if path.is_file() {
+            Session::load(&self.config, &name, &path)
+                .unwrap_or_else(|_| Session::new(&self.config, &name))
+        } else {
+            Session::new(&self.config, &name)
+        };
+        session.update_from_api(model_id, temperature, top_p, role_name, local_only, messages);
+        session.save(&name, &path, false)?;
+
+        let needs_compress = session.need_compress(self.config.compress_threshold);
+        let data = json!({
+            "id": name,
+            "name": name,
+            "saved": true,
+            "tokens": session.tokens(),
+            "needs_compress": needs_compress,
+            "local_only": session.local_only(),
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    fn delete_session_api(&self, raw_name: &str) -> Result<AppResponse> {
+        let name = Self::validate_session_name(raw_name)?;
+        let path = self.config.session_file(&name);
+        if path.is_file() {
+            std::fs::remove_file(&path)?;
+        }
+        let data = json!({ "id": name, "deleted": true });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn compress_session_api(&self, raw_name: &str) -> Result<AppResponse> {
+        let name = Self::validate_session_name(raw_name)?;
+        let path = self.config.session_file(&name);
+        if !path.is_file() {
+            bail!("Session '{name}' not found");
+        }
+        let mut cfg = self.config.clone();
+        cfg.use_session(Some(&name))?;
+        let global_cfg = Arc::new(RwLock::new(cfg));
+        Config::compress_session(&global_cfg).await?;
+        let (tokens, compressed_count) = {
+            let mut guard = global_cfg.write();
+            if let Some(session) = guard.session.as_mut() {
+                session.save(&name, &path, false)?;
+                (session.tokens(), session.compressed_messages().len())
+            } else {
+                (0, 0)
+            }
+        };
+        let data = json!({
+            "id": name,
+            "compressed": true,
+            "tokens": tokens,
+            "compressed_count": compressed_count,
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn federation_status_api(&self) -> Result<AppResponse> {
+        let spool_path = self.config.spool_file();
+        let pending_spool = std::fs::read_to_string(&spool_path)
+            .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count())
+            .unwrap_or(0);
+        let (online, base_url) = match self.config.federation_client() {
+            Ok(fed) => (fed.health_check().await, fed.base_url().to_string()),
+            Err(_) => (false, String::new()),
+        };
+        let data = json!({
+            "online": online,
+            "systemone_url": base_url,
+            "default_mode": self.config.cognitive_mode().as_str(),
+            "pending_spool": pending_spool,
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn federation_context_api(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid federation request json, {err}"))?;
+        let mode_str = body["mode"].as_str().unwrap_or("hybrid");
+        let query = body["query"].as_str().unwrap_or("");
+        let model_id = body["model"].as_str().unwrap_or(DEFAULT_MODEL_NAME);
+
+        let mode = mode_str.parse::<crate::federation::CognitiveMode>()?;
+        let max_input_tokens = if model_id == DEFAULT_MODEL_NAME {
+            self.config.model.max_input_tokens()
+        } else {
+            Model::retrieve_model(&self.config, model_id, ModelType::Chat)
+                .ok()
+                .and_then(|m| m.max_input_tokens())
+                .or_else(|| self.config.model.max_input_tokens())
+        };
+        let budget = crate::federation::TokenBudget::for_context_window(max_input_tokens);
+        let fed = self.config.federation_client()?;
+        let result = fed.fetch_context(mode, query, &budget).await;
+        let data = json!({
+            "mode": mode.as_str(),
+            "context": result.text,
+            "sources": result.sources,
+            "status": result.status,
+            "budget": {
+                "context_window": budget.context_window,
+                "history_tokens": budget.history_tokens,
+                "local_rag_tokens": budget.local_rag_tokens,
+                "federated_context_tokens": budget.federated_context_tokens,
+            }
+        });
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
             .body(Full::new(Bytes::from(data.to_string())).boxed())?;

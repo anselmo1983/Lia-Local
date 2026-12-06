@@ -136,6 +136,11 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
             AssertState::False(StateFlags::AGENT),
         ),
         ReplCommand::new(
+            ".mode",
+            "Switch cognitive mode (local, local-rag, memory, research, systemone, hybrid)",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
             ".edit rag-docs",
             "Add or remove documents from an existing RAG",
             AssertState::TrueFalse(StateFlags::RAG, StateFlags::AGENT),
@@ -449,6 +454,21 @@ pub async fn run_repl_command(
             ".rag" => {
                 Config::use_rag(config, args, abort_signal.clone()).await?;
             }
+            ".mode" => match args {
+                Some(mode_str) => {
+                    let parsed = mode_str.parse::<crate::federation::CognitiveMode>()?;
+                    config.write().set_cognitive_mode(parsed);
+                    println!("✓ Cognitive mode set to '{}'.", parsed);
+                }
+                None => {
+                    let current = config.read().cognitive_mode();
+                    let all: Vec<&str> = crate::federation::CognitiveMode::all()
+                        .iter()
+                        .map(|m| m.as_str())
+                        .collect();
+                    println!("Current cognitive mode: {current}\nAvailable: {}", all.join(", "));
+                }
+            },
             ".agent" => match split_first_arg(args) {
                 Some((agent_name, args)) => {
                     let (new_args, _) = split_args_text(args.unwrap_or_default(), cfg!(windows));
