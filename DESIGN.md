@@ -1,60 +1,69 @@
-# LIA Local AI — Native Design System & Engineering Spec (`DESIGN.md`)
+# LIA Local AI — Obsidian Studio Design System (`DESIGN.md`)
 
-> Evolved from `sigoden/aichat` v0.30.0 (`assets/playground.html`, `assets/arena.html`) on branch `lia/f2-playground-workbench`.
-> Upstream `main` (`82976d3`) remains untouched as mirror.
+> **Aesthetic Direction:** Obsidian Studio (Apple Pro × Linear × Omarchy) — calm, sculptural, monochrome titanium & deep carbon-obsidian with surgical warm-amber state accents. Zero generic SaaS blue, zero form-dump sidebars, true Progressive Disclosure.
 
-## 1. F0 Source Baseline & Upstream Protection
-- **Product:** LIA Local AI (local-first, offline-first, native-first workbench over AIChat HTTP server).
-- **Upstream Mirror:** `main` @ `82976d3` (`aichat 0.30.0`, `MIT OR Apache-2.0`).
-- **Real HTTP Routes (`src/serve.rs`):** `/v1/chat/completions`, `/v1/embeddings`, `/v1/rerank`, `/v1/models`, `/v1/roles`, `/v1/rags`, `/v1/rags/search`, `/playground`, `/arena`. Sessions are client-side `localStorage`.
-- **Upstream Runtime External Dependencies (`HEAD`):**
-  1. `github-markdown-css@5.8.1` — **Eliminated in F2** (replaced by token-driven native CSS).
-  2. `katex@0.16.11` CSS + JS, `marked@15.0.3`, `@sigodenjs/marked-katex-extension@1.0.0`, `@highlightjs/cdn-assets@11.10.0` (JS + light/dark CSS), `alpinejs@3.14.6` — **Queued for F3 (Offline & Native)** vendoring/embedding with preserved licenses (no remote Google Fonts added in F2).
-- **Rollback Strategy:** `git checkout main` restores exact upstream `82976d3`; productive `~/.local/bin/lia-local-ai` and gateway are untouched.
+## 1. Spatial Architecture (Progressive Disclosure)
+- **Canvas First:** On launch, the conversation canvas owns the viewport (`100dvh`). No permanent wall of parameter inputs.
+- **Left Sessions Rail (`244px`, collapsible, closed by default on `< 1100px`):** Dedicated to conversation history (`Sessions`), `+ New Chat`, and a subtle footer link to `Arena` (`Playground | Arena`).
+- **Whisper-Quiet Top Bar (`48px`):**
+  - Left: Sessions rail toggle button.
+  - Center: Sculptural **Model Pill** (warm-amber ready dot + monospace model name + subtle chevron) opening the searchable 13-model command-palette popover (`No weights loaded on browse`).
+  - Right: ONLY 4 monochrome icon buttons — **Telemetry** (`Ctrl+Shift+P`), **Focus** (`Ctrl+Shift+F`), **Inspector** (`Ctrl+Shift+I`), **Theme** (Light/Dark).
+- **Right Parameter Inspector (`288px`, CLOSED BY DEFAULT):** Holds `RAG`, `Role`, `System Prompt`, `Max Output Tokens`, `Temperature`, `Top P` in refined hairline rows. Opens smoothly on demand (`Ctrl+Shift+I` or Inspector icon).
+- **Sculptural Empty State:** Vertically centered geometric monochrome LIA mark (with single warm-amber spark dot), quiet `LIA` wordmark + single-line subtitle (`Local intelligence, zero cloud.`), and 3 whisper-quiet inline prompt starters below the sculptural composer (no boxed quiz cards, no `<kbd>` README clutter).
 
-## 2. F1 Impeccable Critique of Upstream (`HEAD`)
-Auditing `HEAD:assets/playground.html` and `HEAD:assets/arena.html` across the 18 product/engineering disciplines identified concrete defects:
-1. **Accessibility (WCAG 2.2 AA failures):** Clickable `<div>`s used instead of `<button>` across all toolbar/composer/message actions; duplicate `id="role"` (RAG + Role) in Playground and duplicate `id="model"` in Arena `x-for`; no `:focus-visible` ring; no `Escape` dismissal for modals/drawers; no `prefers-reduced-motion`.
-2. **Functional Bugs:** `@mouseleave="messageHoveredIndex = null"` (Playground) and `@mouseleave="chat.messageHoveredIndex = null"` (Arena) mistyped `hoveredMessageIndex`, leaving message toolboxes stuck open.
-3. **Security (XSS risk):** Assistant Markdown rendered via `marked.parse(...)` directly into `x-html` with zero HTML sanitization — raw `<script>`, `<img onerror=...>`, `<iframe>`, or `javascript:` links from model output could execute in the browser origin.
-4. **AI Workbench & Model Discovery:** Flat `<select>` breaks down with 13+ local models; no search/filter, no distinction between configured vs active model, no Focus Mode, no truthful client-side telemetry (TTFT / tok/s), and Arena fires concurrent multi-model inference with no resource-admission guard (critical on shared LIA Studio GPU hardware).
-5. **Visual Craft & Hierarchy:** Generic `Arial`, `#1652f1` raw blue, unstyled native controls, empty blank void on startup, inconsistent light/dark handling tied to `github-markdown-css` media queries.
+## 2. Color & Materiality Tokens (Zero Generic Blue)
 
-## 3. LIA Native Design System Tokens
+### Dark Theme — Obsidian Studio (`[data-theme="dark"]`, primary)
+- `--bg-canvas`: `#09090b` (pure matte obsidian)
+- `--bg-rail`: `#0d0d10` (recessed rail & inspector)
+- `--bg-surface`: `#121216` (sculptural composer, popovers, modals)
+- `--bg-elevated`: `#18181d` (user message pill, hover fills, active items)
+- `--bg-code`: `#0e0e12` (code block interior)
+- `--bg-hover`: `rgba(255, 255, 255, 0.055)`
+- `--bg-active`: `rgba(255, 255, 255, 0.095)`
+- `--border-subtle`: `rgba(255, 255, 255, 0.065)`
+- `--border-default`: `rgba(255, 255, 255, 0.11)`
+- `--border-strong`: `rgba(255, 255, 255, 0.22)`
+- `--specular-top`: `inset 0 1px 0 rgba(255, 255, 255, 0.075)` (Apple Pro top-edge hairline)
+- `--fg-primary`: `#f4f4f5` (titanium white, >16:1)
+- `--fg-secondary`: `#a1a1aa` (>7:1)
+- `--fg-muted`: `#71717a` (≥4.6:1)
+- `--btn-primary-bg`: `#f4f4f5` · `--btn-primary-fg`: `#09090b` (monochrome titanium primary action)
+- `--accent`: `#d9a457` (surgical warm amber — active dot, caret, selected check, streaming pulse ONLY)
+- `--accent-soft`: `rgba(217, 164, 87, 0.14)`
+- `--success`: `#4ade80` · `--warning`: `#e5b567` · `--danger`: `#ef6b6b` · `--danger-soft`: `rgba(239, 107, 107, 0.12)`
+- `--shadow-composer`: `0 18px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35)`
+- `--shadow-popover`: `0 20px 56px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.08)`
 
-### Typography (Zero Remote Fonts — Local / System Only)
-- `--font-sans`: `system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Inter", "Noto Sans", sans-serif`
-- `--font-mono`: `ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace`
-- Strict usage: `--font-mono` only for code, model IDs, `<kbd>` shortcuts, and `tabular-nums` telemetry/parameters. Fixed `rem` scale (`15px` body prose, `68ch–72ch` measure, `12px` labels/hints).
+### Light Theme — Warm Titanium Paper (`[data-theme="light"]`)
+- `--bg-canvas`: `#f7f6f3`
+- `--bg-rail`: `#f0efe9`
+- `--bg-surface`: `#ffffff`
+- `--bg-elevated`: `#eceae3`
+- `--bg-code`: `#f2f1ec`
+- `--bg-hover`: `rgba(24, 24, 27, 0.05)`
+- `--bg-active`: `rgba(24, 24, 27, 0.09)`
+- `--border-subtle`: `rgba(24, 24, 27, 0.075)`
+- `--border-default`: `rgba(24, 24, 27, 0.13)`
+- `--border-strong`: `rgba(24, 24, 27, 0.24)`
+- `--specular-top`: `inset 0 1px 0 rgba(255, 255, 255, 0.85)`
+- `--fg-primary`: `#141416` (>15:1)
+- `--fg-secondary`: `#52525b` (>7:1)
+- `--fg-muted`: `#6e6e77` (≥4.7:1)
+- `--btn-primary-bg`: `#141416` · `--btn-primary-fg`: `#fafafa`
+- `--accent`: `#b47b2b` (deep warm amber, ≥4.5:1 on white)
+- `--accent-soft`: `rgba(180, 123, 43, 0.11)`
+- `--success`: `#15803d` · `--warning`: `#b45309` · `--danger`: `#dc2626` · `--danger-soft`: `rgba(220, 38, 38, 0.09)`
+- `--shadow-composer`: `0 12px 32px rgba(20, 20, 22, 0.08), 0 1px 3px rgba(20, 20, 22, 0.05)`
+- `--shadow-popover`: `0 18px 44px rgba(20, 20, 22, 0.14), 0 0 0 1px rgba(20, 20, 22, 0.08)`
 
-### Color Tokens
-- **Light (`[data-theme="light"]`, default for light OS):**
-  - `--bg-canvas`: `#f4f3ef` · `--bg-surface`: `#ffffff` · `--bg-elevated`: `#faf9f6` · `--bg-code`: `#f1f0ea`
-  - `--bg-hover`: `#eae8e0` · `--bg-active`: `#dfdcd2`
-  - `--border-subtle`: `#e5e3da` · `--border-default`: `#d2cfc4` · `--border-strong`: `#b3afa2`
-  - `--fg-primary`: `#17171a` (>15:1) · `--fg-secondary`: `#4e4f57` (>7.5:1) · `--fg-muted`: `#666770` (≥5.0:1)
-  - `--accent`: `#1d4ed8` · `--accent-hover`: `#1e40af` · `--accent-soft`: `rgba(29, 78, 216, 0.09)` · `--accent-fg`: `#ffffff`
-  - `--success`: `#15803d` · `--warning`: `#b45309` · `--danger`: `#dc2626` · `--danger-soft`: `rgba(220, 38, 38, 0.10)`
-- **Dark (`[data-theme="dark"]`, default for dark OS):**
-  - `--bg-canvas`: `#0d0e11` · `--bg-surface`: `#13151a` · `--bg-elevated`: `#1a1d24` · `--bg-code`: `#171a21`
-  - `--bg-hover`: `#232732` · `--bg-active`: `#2b303d`
-  - `--border-subtle`: `#232730` · `--border-default`: `#303542` · `--border-strong`: `#454c5e`
-  - `--fg-primary`: `#f2f3f5` (>14:1) · `--fg-secondary`: `#a4aab8` (>6.8:1) · `--fg-muted`: `#808798` (≥4.8:1)
-  - `--accent`: `#5b8dff` · `--accent-hover`: `#759fff` · `--accent-soft`: `rgba(91, 141, 255, 0.14)` · `--accent-fg`: `#ffffff`
-  - `--success`: `#4ade80` · `--warning`: `#fbbf24` · `--danger`: `#f87171` · `--danger-soft`: `rgba(248, 113, 113, 0.14)`
+## 3. Typography & Motion (Zero Remote Fonts, Zero Idle Animations)
+- `--font-sans`: `system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Inter", sans-serif`
+- `--font-mono`: `ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace`
+- Fixed `rem` scale: `15px` body prose (`line-height: 1.65`, `max-width: 72ch`), `2rem` quiet empty wordmark (`letter-spacing: -0.035em`, `font-weight: 500`), `12px` labels/metadata (`tabular-nums`).
+- Motion: `120ms` / `180ms` `cubic-bezier(0.2, 0, 0, 1)`. Full `prefers-reduced-motion: reduce` override. Idle UI is 100% static.
 
-### Geometry, Depth & Motion (Performance Engineer Veto Applied)
-- **Radii:** `--radius-sm: 6px`, `--radius-md: 10px`, `--radius-lg: 14px`, `--radius-pill: 9999px`.
-- **Depth:** Pure tonal layering + `1px` hairlines + restrained elevation (`--shadow-sm`, `--shadow-md`). Zero heavy `backdrop-filter`, zero glassmorphism, zero decorative gradients, zero continuous idle animations.
-- **Motion:** `--dur-fast: 120ms`, `--dur-base: 180ms`, `--ease-out: cubic-bezier(0.2, 0, 0, 1)`. Full `@media (prefers-reduced-motion: reduce)` override setting transitions/animations to `0.01ms`. Idle UI is 100% static.
-
-## 4. F2 Surface Architecture & Hardening Decisions
-1. **Playground (`assets/playground.html`):**
-   - **Brand:** LIA Local AI (clean geometric mark, zero SaaS clutter).
-   - **Searchable Model Explorer:** Filterable dropdown/popover over `/v1/models` with search input, friendly display label + canonical ID, verified capability chips (`Vision`, `Max tokens`), and explicit `Configured` state (never loads weights on open).
-   - **Focus Mode (`Ctrl/Cmd+Shift+F`):** Collapses sidebar & secondary chrome to maximize reading focus while keeping composer, model indicator, and keyboard navigation active.
-   - **Truthful Performance Observatory (`Ctrl/Cmd+Shift+P` or toggle):** Collapsible, zero-polling panel reporting **only real measured values** (Selected model, Stream state, client-measured TTFT in ms, client-measured chunk/token throughput or exact `usage` if returned by gateway) and explicitly labeling unavailable hardware telemetry (`RAM / VRAM / GPU / Temp / Runtime: Unavailable — not exposed by gateway`).
-   - **XSS-Safe Markdown Sanitizer:** Strict DOM-based sanitizer (`sanitizeHtml`) applied to all `marked.parse` output before `x-html`, stripping `<script>`, `<iframe>`, `<object>`, `<embed>`, `<style>`, `<form>`, all `on*` event attributes, and `javascript:`/`data:` URLs (preserving safe Markdown, highlight.js spans, KaTeX markup, and `data:image/*` only if explicitly safe).
-2. **Arena (`assets/arena.html`):**
-   - Same LIA Native tokens, zero Google Fonts, XSS-safe Markdown sanitizer, `prefers-reduced-motion`, and unified topbar.
-   - **Resource Admission Guard (Anti-Drift / Shared GPU Safety):** Concurrent multi-model inference is gated behind an explicit user admission toggle ("Allow concurrent inference (N models)") that defaults to **OFF** on load, preventing accidental simultaneous GPU saturation while LIA Studio or other workloads share hardware.
+## 4. Security & Functional Invariants (Preserved 100%)
+- Strict DOM XSS sanitizer (`sanitizeHtml`) stripping scripts, iframes, `on*`, `javascript:`, and untrusted Alpine directives (`x-*`/`@*`/`:*`).
+- Zero Google Fonts; zero polling in Performance Observatory; explicit `Unavailable (not exposed by gateway)` for hardware metrics; zero-CLS connection banner (`180ms` grace timer); Arena explicit concurrent-inference Resource Admission Guard (default OFF).
