@@ -56,7 +56,9 @@ async fn main() -> Result<()> {
         || cli.resources_status
         || cli.resources_release
         || cli.resources_reserve
-        || cli.resources_resume;
+        || cli.resources_resume
+        || cli.list_capabilities
+        || cli.run_skill.is_some();
     setup_logger(working_mode.is_serve())?;
     let config = Arc::new(RwLock::new(Config::init(working_mode, info_flag).await?));
     if let Err(err) = run(config, cli, text).await {
@@ -168,6 +170,46 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
             ctrl.status().await
         };
         println!("{}", serde_json::to_string_pretty(&snap)?);
+        return Ok(());
+    }
+    if cli.list_capabilities {
+        let (fed, identity) = {
+            let cfg = config.read();
+            (
+                cfg.federation_client()?,
+                crate::federation::FederationIdentity::from_config(
+                    cfg.federation_profile.as_deref(),
+                    cfg.federation_namespace.as_deref(),
+                ),
+            )
+        };
+        let catalog = fed.discover_capabilities(&identity).await;
+        println!("{}", serde_json::to_string_pretty(&catalog)?);
+        return Ok(());
+    }
+    if let Some(skill_id) = &cli.run_skill {
+        let (fed, identity) = {
+            let cfg = config.read();
+            (
+                cfg.federation_client()?,
+                crate::federation::FederationIdentity::from_config(
+                    cfg.federation_profile.as_deref(),
+                    cfg.federation_namespace.as_deref(),
+                ),
+            )
+        };
+        let input_str = text.as_deref().unwrap_or("");
+        let rec = fed
+            .execute_skill(crate::federation::SkillRunRequest {
+                skill_id,
+                input: input_str,
+                args: serde_json::json!({}),
+                approved_sensitive: false,
+                local_only: cli.local_only,
+                identity: &identity,
+            })
+            .await;
+        println!("{}", serde_json::to_string_pretty(&rec)?);
         return Ok(());
     }
     {

@@ -31,7 +31,7 @@ use std::{env, process};
 
 const MENU_NAME: &str = "completion_menu";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 39]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Show this help guide", AssertState::pass()),
         ReplCommand::new(".info", "Show system info", AssertState::pass()),
@@ -148,6 +148,16 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 39]> = LazyLock::new(|| {
         ReplCommand::new(
             ".resources",
             "Control GPU & RAM resources (status, release, reserve, resume)",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".capabilities",
+            "Discover live federated capabilities & skills from CT112",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".skill",
+            "Execute an authorized federated skill via CT112",
             AssertState::pass(),
         ),
         ReplCommand::new(
@@ -540,6 +550,52 @@ pub async fn run_repl_command(
                 };
                 println!("{}", serde_json::to_string_pretty(&snap)?);
             }
+            ".capabilities" => {
+                let (fed, identity) = {
+                    let cfg = config.read();
+                    (
+                        cfg.federation_client()?,
+                        crate::federation::FederationIdentity::from_config(
+                            cfg.federation_profile.as_deref(),
+                            cfg.federation_namespace.as_deref(),
+                        ),
+                    )
+                };
+                let catalog = fed.discover_capabilities(&identity).await;
+                println!("{}", serde_json::to_string_pretty(&catalog)?);
+            }
+            ".skill" => match split_first_arg(args) {
+                Some((skill_id, input_arg)) => {
+                    let (fed, identity, local_only) = {
+                        let cfg = config.read();
+                        let lo = cfg
+                            .session
+                            .as_ref()
+                            .map(|s| s.local_only())
+                            .unwrap_or(false);
+                        (
+                            cfg.federation_client()?,
+                            crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            ),
+                            lo,
+                        )
+                    };
+                    let rec = fed
+                        .execute_skill(crate::federation::SkillRunRequest {
+                            skill_id,
+                            input: input_arg.unwrap_or(""),
+                            args: serde_json::json!({}),
+                            approved_sensitive: false,
+                            local_only,
+                            identity: &identity,
+                        })
+                        .await;
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                }
+                None => println!("Usage: .skill <skill_id> [input]"),
+            },
             ".agent" => match split_first_arg(args) {
                 Some((agent_name, args)) => {
                     let (new_args, _) = split_args_text(args.unwrap_or_default(), cfg!(windows));

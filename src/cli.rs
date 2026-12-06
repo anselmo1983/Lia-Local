@@ -54,6 +54,12 @@ pub struct Cli {
     /// Clear Studio Mode reservation and resume local AI admission
     #[clap(long)]
     pub resources_resume: bool,
+    /// Dynamically discover federated LIA OS capabilities & skills from CT112
+    #[clap(long)]
+    pub list_capabilities: bool,
+    /// Execute an authorized federated skill via CT112
+    #[clap(long, value_name = "SKILL")]
+    pub run_skill: Option<String>,
     /// Rebuild the RAG to sync document changes
     #[clap(long)]
     pub rebuild_rag: bool,

@@ -393,6 +393,60 @@ pub enum RevokeOutcome {
     UnsupportedByAuthority,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredSkill {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub safe: bool,
+    pub tool: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredTool {
+    pub id: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilityCatalog {
+    pub online: bool,
+    pub authority: String,
+    pub registry_schema: Option<String>,
+    pub registry_version: Option<String>,
+    pub counts: Value,
+    pub routable: Vec<String>,
+    pub skills: Vec<DiscoveredSkill>,
+    pub tools: Vec<DiscoveredTool>,
+    pub fetched_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilityExecutionRecord {
+    pub id: String,
+    pub timestamp: String,
+    pub kind: String,
+    pub target: String,
+    pub service: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    pub status: String,
+    pub duration_ms: u64,
+    pub result: Value,
+}
+
+pub struct SkillRunRequest<'a> {
+    pub skill_id: &'a str,
+    pub input: &'a str,
+    pub args: Value,
+    pub approved_sensitive: bool,
+    pub local_only: bool,
+    pub identity: &'a FederationIdentity,
+}
+
 #[derive(Debug, Clone)]
 pub struct FederationClient {
     base_url: String,
@@ -1033,6 +1087,316 @@ impl FederationClient {
             }
         }
         sent
+    }
+
+    pub async fn discover_capabilities(&self, identity: &FederationIdentity) -> CapabilityCatalog {
+        let fetched_at = chrono::Utc::now().to_rfc3339();
+        let reg_url = format!("{}/agent/capability-registry", self.base_url);
+        let skills_url = format!("{}/agent/skills", self.base_url);
+        let tools_url = format!("{}/skills/tools", self.base_url);
+
+        let reg_fut = self
+            .apply_identity_headers(
+                self.client.get(&reg_url),
+                identity,
+                MemoryScope::Collective,
+            )
+            .send();
+        let skills_fut = self
+            .apply_identity_headers(
+                self.client.get(&skills_url),
+                identity,
+                MemoryScope::Collective,
+            )
+            .send();
+        let tools_fut = self
+            .apply_identity_headers(
+                self.client.get(&tools_url),
+                identity,
+                MemoryScope::Collective,
+            )
+            .send();
+
+        let (reg_res, skills_res, tools_res) = tokio::join!(reg_fut, skills_fut, tools_fut);
+
+        let mut online = false;
+        let mut registry_schema = None;
+        let mut registry_version = None;
+        let mut counts = json!({});
+        let mut routable = Vec::new();
+        let mut skills = Vec::new();
+        let mut tools = Vec::new();
+        let mut first_err: Option<String> = None;
+
+        match reg_res {
+            Ok(r) if r.status().is_success() => {
+                online = true;
+                if let Ok(val) = r.json::<Value>().await {
+                    registry_schema = val["schema"].as_str().map(|s| s.to_string());
+                    registry_version = val["version"].as_str().map(|s| s.to_string());
+                    if !val["counts"].is_null() {
+                        counts = val["counts"].clone();
+                    }
+                    if let Some(arr) = val["routable"].as_array() {
+                        routable = arr
+                            .iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect();
+                    }
+                }
+            }
+            Ok(r) => first_err = Some(format!("capability-registry HTTP {}", r.status())),
+            Err(e) => first_err = Some(e.to_string()),
+        }
+
+        if let Ok(r) = skills_res {
+            if r.status().is_success() {
+                online = true;
+                if let Ok(val) = r.json::<Value>().await {
+                    if let Some(map) = val["skills"].as_object() {
+                        for (id, item) in map {
+                            skills.push(DiscoveredSkill {
+                                id: id.clone(),
+                                name: item["name"].as_str().unwrap_or(id).to_string(),
+                                description: item["description"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .to_string(),
+                                category: item["category"]
+                                    .as_str()
+                                    .unwrap_or("general")
+                                    .to_string(),
+                                safe: item["safe"].as_bool().unwrap_or(false),
+                                tool: item["tool"].as_str().unwrap_or(id).to_string(),
+                            });
+                        }
+                        skills.sort_by(|a, b| a.id.cmp(&b.id));
+                    }
+                }
+            }
+        }
+
+        if let Ok(r) = tools_res {
+            if r.status().is_success() {
+                online = true;
+                if let Ok(val) = r.json::<Value>().await {
+                    if let Some(map) = val.as_object() {
+                        for (id, item) in map {
+                            tools.push(DiscoveredTool {
+                                id: id.clone(),
+                                description: item["description"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .to_string(),
+                            });
+                        }
+                        tools.sort_by(|a, b| a.id.cmp(&b.id));
+                    }
+                }
+            }
+        }
+
+        CapabilityCatalog {
+            online,
+            authority: format!("CT112 ({})", self.base_url),
+            registry_schema,
+            registry_version,
+            counts,
+            routable,
+            skills,
+            tools,
+            fetched_at,
+            error: if online { None } else { first_err },
+        }
+    }
+
+    pub async fn execute_skill(&self, req: SkillRunRequest<'_>) -> CapabilityExecutionRecord {
+        let start = std::time::Instant::now();
+        let exec_id = uuid::Uuid::new_v4().to_string();
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let skill_id = req.skill_id.trim();
+
+        if req.local_only {
+            return CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "skill".into(),
+                target: skill_id.to_string(),
+                service: "CT112".into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "blocked_local_only".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({
+                    "error": "LOCAL_ONLY_BLOCKED",
+                    "message": "Federated capability execution is blocked in local-only mode",
+                }),
+            };
+        }
+
+        if skill_id.is_empty()
+            || skill_id.len() > 128
+            || !skill_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+        {
+            return CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "skill".into(),
+                target: skill_id.to_string(),
+                service: "CT112".into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "error".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({ "error": "INVALID_SKILL_ID" }),
+            };
+        }
+
+        // Dynamic safety check via CT112 /agent/skills before executing sensitive operations.
+        let catalog = self.discover_capabilities(req.identity).await;
+        if !catalog.online {
+            return CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "skill".into(),
+                target: skill_id.to_string(),
+                service: "CT112".into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "offline".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({
+                    "error": "FEDERATION_OFFLINE",
+                    "detail": catalog.error,
+                }),
+            };
+        }
+
+        if let Some(meta) = catalog.skills.iter().find(|s| s.id == skill_id) {
+            if !meta.safe && !req.approved_sensitive {
+                return CapabilityExecutionRecord {
+                    id: exec_id,
+                    timestamp,
+                    kind: "skill".into(),
+                    target: skill_id.to_string(),
+                    service: "CT112".into(),
+                    profile_id: req.identity.profile_id.clone(),
+                    status: "approval_required".into(),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    result: json!({
+                        "error": "APPROVAL_REQUIRED",
+                        "message": "Skill is not marked safe; explicit user approval is required",
+                    }),
+                };
+            }
+        }
+
+        let url = format!("{}/agent/skill/run", self.base_url);
+        let payload = json!({
+            "skill": skill_id,
+            "input": req.input,
+            "args": if req.args.is_object() { req.args } else { json!({}) },
+        });
+        let http_req = self.apply_identity_headers(
+            self.client.post(&url).json(&payload),
+            req.identity,
+            MemoryScope::Collective,
+        );
+        match http_req.send().await {
+            Ok(resp) => {
+                let code = resp.status();
+                let body = resp
+                    .json::<Value>()
+                    .await
+                    .unwrap_or_else(|_| json!({ "http_status": code.as_u16() }));
+                let status = if code.is_success() {
+                    "completed"
+                } else if code == reqwest::StatusCode::FORBIDDEN
+                    || code == reqwest::StatusCode::UNAUTHORIZED
+                {
+                    "denied"
+                } else {
+                    "error"
+                };
+                CapabilityExecutionRecord {
+                    id: exec_id,
+                    timestamp,
+                    kind: "skill".into(),
+                    target: skill_id.to_string(),
+                    service: "CT112".into(),
+                    profile_id: req.identity.profile_id.clone(),
+                    status: status.into(),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    result: body,
+                }
+            }
+            Err(err) => CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "skill".into(),
+                target: skill_id.to_string(),
+                service: "CT112".into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "offline".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({ "error": err.to_string() }),
+            },
+        }
+    }
+
+    pub async fn validate_a2a_protocol(
+        &self,
+        message: Value,
+        identity: &FederationIdentity,
+    ) -> CapabilityExecutionRecord {
+        let start = std::time::Instant::now();
+        let exec_id = uuid::Uuid::new_v4().to_string();
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let url = format!("{}/agent/hermes-lia/protocol/validate", self.base_url);
+        let http_req = self.apply_identity_headers(
+            self.client.post(&url).json(&message),
+            identity,
+            MemoryScope::Collective,
+        );
+        match http_req.send().await {
+            Ok(resp) => {
+                let code = resp.status();
+                let body = resp
+                    .json::<Value>()
+                    .await
+                    .unwrap_or_else(|_| json!({ "http_status": code.as_u16() }));
+                let status = if code.is_success() {
+                    "completed"
+                } else if code == reqwest::StatusCode::FORBIDDEN
+                    || code == reqwest::StatusCode::UNAUTHORIZED
+                {
+                    "denied"
+                } else {
+                    "error"
+                };
+                CapabilityExecutionRecord {
+                    id: exec_id,
+                    timestamp,
+                    kind: "a2a_validate".into(),
+                    target: "hermes-lia/protocol/validate".into(),
+                    service: "CT112".into(),
+                    profile_id: identity.profile_id.clone(),
+                    status: status.into(),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    result: body,
+                }
+            }
+            Err(err) => CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "a2a_validate".into(),
+                target: "hermes-lia/protocol/validate".into(),
+                service: "CT112".into(),
+                profile_id: identity.profile_id.clone(),
+                status: "offline".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({ "error": err.to_string() }),
+            },
+        }
     }
 }
 

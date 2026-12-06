@@ -75,6 +75,7 @@ struct Server {
     rags: Vec<String>,
     session_token: String,
     resources: crate::resources::ResourceController,
+    capability_history: Arc<parking_lot::Mutex<Vec<crate::federation::CapabilityExecutionRecord>>>,
 }
 
 impl Server {
@@ -127,6 +128,7 @@ impl Server {
             rags: Config::list_rags(),
             session_token,
             resources,
+            capability_history: Arc::new(parking_lot::Mutex::new(Vec::new())),
         }
     }
 
@@ -174,7 +176,8 @@ impl Server {
         let is_protected_route = path == "/v1/sessions"
             || path.starts_with("/v1/sessions/")
             || path.starts_with("/v1/federation/")
-            || path.starts_with("/v1/resources/");
+            || path.starts_with("/v1/resources/")
+            || path.starts_with("/v1/capabilities/");
 
         if method == Method::OPTIONS {
             let mut res = Response::default();
@@ -230,6 +233,14 @@ impl Server {
                 self.resources_resume_api().await
             } else if path == "/v1/resources/events" && method == Method::GET {
                 self.resources_events_api().await
+            } else if path == "/v1/capabilities/discover" && method == Method::GET {
+                self.capabilities_discover_api().await
+            } else if path == "/v1/capabilities/execute" && method == Method::POST {
+                self.capabilities_execute_api(req, &mut status).await
+            } else if path == "/v1/capabilities/a2a/validate" && method == Method::POST {
+                self.capabilities_a2a_validate_api(req).await
+            } else if path == "/v1/capabilities/history" && method == Method::GET {
+                self.capabilities_history_api()
             } else {
                 status = StatusCode::NOT_FOUND;
                 Err(anyhow!("Not Found"))
@@ -983,6 +994,100 @@ impl Server {
             .header("Content-Type", "text/event-stream; charset=utf-8")
             .header("Cache-Control", "no-store")
             .body(Full::new(Bytes::from(payload)).boxed())?;
+        Ok(res)
+    }
+
+    fn record_capability_execution(&self, rec: &crate::federation::CapabilityExecutionRecord) {
+        let mut hist = self.capability_history.lock();
+        hist.insert(0, rec.clone());
+        if hist.len() > 50 {
+            hist.truncate(50);
+        }
+    }
+
+    async fn capabilities_discover_api(&self) -> Result<AppResponse> {
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let fed = self.config.federation_client()?;
+        let catalog = fed.discover_capabilities(&identity).await;
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&catalog)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn capabilities_execute_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid capability execute json, {err}"))?;
+        let skill_id = body["skill"].as_str().unwrap_or("");
+        let input = body["input"].as_str().unwrap_or("");
+        let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
+        let approved_sensitive = body["approved_sensitive"].as_bool().unwrap_or(false);
+        let local_only = body["local_only"].as_bool().unwrap_or(false);
+        let profile_id = body["profile_id"]
+            .as_str()
+            .or(self.config.federation_profile.as_deref());
+        let namespace = body["namespace"]
+            .as_str()
+            .or(self.config.federation_namespace.as_deref());
+        let identity = crate::federation::FederationIdentity::from_config(profile_id, namespace);
+        let fed = self.config.federation_client()?;
+        info!("AUDIT capability_execute skill={skill_id} local_only={local_only}");
+        let rec = fed
+            .execute_skill(crate::federation::SkillRunRequest {
+                skill_id,
+                input,
+                args,
+                approved_sensitive,
+                local_only,
+                identity: &identity,
+            })
+            .await;
+        self.record_capability_execution(&rec);
+        if rec.status == "blocked_local_only" || rec.status == "denied" {
+            *status = StatusCode::FORBIDDEN;
+        } else if rec.status == "approval_required" {
+            *status = StatusCode::PRECONDITION_REQUIRED;
+        }
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&rec)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn capabilities_a2a_validate_api(
+        &self,
+        req: hyper::Request<Incoming>,
+    ) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid A2A validate json, {err}"))?;
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let fed = self.config.federation_client()?;
+        let rec = fed.validate_a2a_protocol(body, &identity).await;
+        self.record_capability_execution(&rec);
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&rec)?)).boxed())?;
+        Ok(res)
+    }
+
+    fn capabilities_history_api(&self) -> Result<AppResponse> {
+        let hist = self.capability_history.lock().clone();
+        let data = json!({ "data": hist });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
         Ok(res)
     }
 

@@ -2561,6 +2561,38 @@
 
           <div class="inspector-divider"></div>
 
+          <div class="control" aria-label="Federated Capabilities">
+            <label>
+              <span>Federated Capabilities</span>
+              <span class="control-hint" x-text="capabilityCatalog.online ? ((capabilityCatalog.routable || []).length + ' caps · ' + (capabilityCatalog.skills || []).length + ' skills') : 'Offline'"></span>
+            </label>
+            <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+              <select aria-label="Discovered skill" x-model="selectedSkill" :disabled="!capabilityCatalog.online || sessionLocalOnly" style="flex: 1; font-size: 11px;">
+                <option value="">Select discovered skill…</option>
+                <template x-for="sk in (capabilityCatalog.skills || [])" :key="sk.id">
+                  <option :value="sk.id" x-text="sk.name + (sk.safe ? '' : ' (approval)')"></option>
+                </template>
+              </select>
+              <button type="button" class="btn-secondary" @click="discoverCapabilities()" :disabled="capabilityBusy" style="font-size: 11px; padding: 4px 8px;">
+                Refresh
+              </button>
+            </div>
+            <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+              <input type="text" x-model="skillInput" placeholder="Optional skill input…" :disabled="!capabilityCatalog.online || sessionLocalOnly" style="flex: 1; font-size: 11px;">
+              <button type="button" class="btn-secondary" @click="runSelectedSkill(false)" :disabled="capabilityBusy || !selectedSkill || !capabilityCatalog.online || sessionLocalOnly" style="font-size: 11px; padding: 4px 8px;">
+                <span x-text="capabilityBusy ? 'Running…' : 'Run'"></span>
+              </button>
+            </div>
+            <template x-if="lastCapabilityExec">
+              <div style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 4px; max-height: 110px; overflow: auto; white-space: pre-wrap; word-break: break-word;">
+                <div><strong x-text="lastCapabilityExec.service + ' · ' + lastCapabilityExec.target"></strong> [<span x-text="lastCapabilityExec.status"></span> · <span x-text="lastCapabilityExec.duration_ms + 'ms'"></span>]</div>
+                <div x-text="JSON.stringify(lastCapabilityExec.result).slice(0, 320)"></div>
+              </div>
+            </template>
+          </div>
+
+          <div class="inspector-divider"></div>
+
           <div class="control" aria-label="Resource Control Center">
             <label>
               <span>GPU &amp; RAM Resources</span>
@@ -2696,6 +2728,7 @@
     const FEDERATION_CONTEXT_API = API_BASE + "/federation/context";
     const FEDERATION_SYNC_API = API_BASE + "/federation/sync";
     const RESOURCES_API = API_BASE + "/resources";
+    const CAPABILITIES_API = API_BASE + "/capabilities";
 
     document.addEventListener("alpine:init", () => {
       setupMarked();
@@ -2762,6 +2795,16 @@
         },
         resourceBusy: false,
         resourceIdlePolicy: 300,
+        capabilityCatalog: {
+          online: false,
+          routable: [],
+          skills: [],
+          tools: [],
+        },
+        selectedSkill: "",
+        skillInput: "",
+        capabilityBusy: false,
+        lastCapabilityExec: null,
         theme: document.documentElement.getAttribute("data-theme") || "dark",
         sessionsRailOpen: window.innerWidth >= 1100,
         inspectorOpen: false,
@@ -2876,6 +2919,7 @@
             }
             this.loadResourceStatus();
             this.loadFederationStatus();
+            this.discoverCapabilities();
           }
         },
 
@@ -3278,6 +3322,48 @@
             toast(`Resource ${action} error`);
           } finally {
             this.resourceBusy = false;
+          }
+        },
+
+        async discoverCapabilities() {
+          try {
+            const res = await fetch(`${CAPABILITIES_API}/discover`, { headers: getSessionHeaders() });
+            if (!res.ok) return;
+            this.capabilityCatalog = await res.json();
+          } catch {
+            this.capabilityCatalog.online = false;
+          }
+        },
+
+        async runSelectedSkill(approvedSensitive) {
+          if (!this.selectedSkill || this.capabilityBusy || this.sessionLocalOnly) return;
+          this.capabilityBusy = true;
+          try {
+            const res = await fetch(`${CAPABILITIES_API}/execute`, {
+              method: "POST",
+              headers: getSessionHeaders(),
+              body: JSON.stringify({
+                skill: this.selectedSkill,
+                input: this.skillInput || "",
+                approved_sensitive: !!approvedSensitive,
+                local_only: this.sessionLocalOnly,
+                profile_id: this.settings.profileId || undefined,
+              }),
+            });
+            const rec = await res.json();
+            this.lastCapabilityExec = rec;
+            if (res.status === 428 && rec?.status === "approval_required" && !approvedSensitive) {
+              this.capabilityBusy = false;
+              if (window.confirm(`Skill "${this.selectedSkill}" requires explicit approval. Execute via CT112?`)) {
+                await this.runSelectedSkill(true);
+              }
+              return;
+            }
+            toast(`Skill ${this.selectedSkill}: ${rec?.status || res.status}`);
+          } catch {
+            toast("Federated skill execution failed");
+          } finally {
+            this.capabilityBusy = false;
           }
         },
 
