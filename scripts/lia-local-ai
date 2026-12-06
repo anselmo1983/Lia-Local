@@ -9,17 +9,70 @@ umask 077
 DEFAULT_SERVE_ADDR="${LIA_SERVE_ADDR:-127.0.0.1:18080}"
 STARTUP_TIMEOUT_MS="${LIA_STARTUP_TIMEOUT_MS:-15000}"
 POLL_INTERVAL_SEC="0.1"
-AICHAT_BIN="${LIA_AICHAT_BIN:-}"
+_SRC_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_SRC_DIR" == "${BASH_SOURCE[0]}" ]] && _SRC_DIR="."
+LAUNCHER_DIR="$(cd -- "$_SRC_DIR" && pwd)"
 
-if [[ -z "$AICHAT_BIN" ]]; then
-  if [[ -x /usr/bin/aichat ]]; then
-    AICHAT_BIN="/usr/bin/aichat"
-  elif command -v aichat >/dev/null 2>&1; then
-    AICHAT_BIN="$(command -v aichat)"
-  else
-    printf 'lia-local-ai: aichat binary not found (set LIA_AICHAT_BIN or install aichat).\n' >&2
-    exit 127
+# Mandatory Contract: resolve ONLY lia-local-ai-core. NEVER silently fall back to system aichat.
+resolve_core_binary() {
+  local candidate=""
+  if [[ -n "${LIA_CORE_BIN:-}" ]]; then
+    candidate="$LIA_CORE_BIN"
+    if [[ ! -x "$candidate" ]]; then
+      printf 'lia-local-ai: LIA_CORE_BIN is not executable: %s\n' "$candidate" >&2
+      printf 'lia-local-ai: refusing silent fallback to system aichat.\n' >&2
+      exit 127
+    fi
+    printf '%s\n' "$candidate"
+    return 0
   fi
+
+  for candidate in "${LAUNCHER_DIR}/lia-local-ai-core" "${HOME}/.local/bin/lia-local-ai-core"; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  printf 'lia-local-ai: lia-local-ai-core not found (checked %s/lia-local-ai-core and %s/.local/bin/lia-local-ai-core).\n' \
+    "$LAUNCHER_DIR" "$HOME" >&2
+  printf 'lia-local-ai: refusing silent fallback to system aichat. Install a LIA release bundle via install-lia-local-ai.sh.\n' >&2
+  exit 127
+}
+
+AICHAT_BIN="$(resolve_core_binary)"
+
+print_lia_version() {
+  local meta_file="${AICHAT_BIN}.release.env"
+  local lia_ver="dev"
+  local upstream_ver=""
+  local git_commit="unknown"
+
+  if [[ -r "$meta_file" ]]; then
+    local k v
+    while IFS='=' read -r k v; do
+      case "$k" in
+        LIA_VERSION) lia_ver="$v" ;;
+        UPSTREAM_VERSION) upstream_ver="$v" ;;
+        GIT_COMMIT) git_commit="$v" ;;
+      esac
+    done < "$meta_file"
+  fi
+
+  local core_ver_out=""
+  core_ver_out="$("$AICHAT_BIN" --version 2>/dev/null | head -n 1 || true)"
+  if [[ -z "$upstream_ver" ]]; then
+    upstream_ver="${core_ver_out:-unknown}"
+  fi
+
+  printf 'lia-local-ai %s (upstream %s, commit %s, core: %s)\n' \
+    "$lia_ver" "$upstream_ver" "$git_commit" "$AICHAT_BIN"
+}
+
+# Handle unambiguous distribution identity check before gateway/runtime guards.
+if (( $# == 1 )) && [[ "$1" == "--version" || "$1" == "-V" ]]; then
+  print_lia_version
+  exit 0
 fi
 
 # Gate 1: Preserve the exact productive contract from ~/.local/bin/lia-local-ai.

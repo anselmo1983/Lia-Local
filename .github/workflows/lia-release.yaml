@@ -1,0 +1,70 @@
+name: LIA Local AI Release (Linux x86_64)
+
+on:
+  push:
+    tags:
+      - 'v*-lia.*'
+  workflow_dispatch:
+    inputs:
+      lia_version:
+        description: 'Optional explicit LIA version (defaults to <upstream>-lia.<short-sha>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-package:
+    name: Test & Build Linux x86_64 Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Static checks (launcher & release scripts)
+        run: |
+          bash -n scripts/lia-local-ai
+          bash -n scripts/build-release.sh
+          bash -n scripts/install-lia-local-ai.sh
+
+      - name: Run synthetic lifecycle & distribution test suite
+        run: python3 scripts/test_lia_local_ai.py
+
+      - name: Run Rust unit tests
+        run: cargo test --locked
+
+      - name: Build LIA Local AI Linux x86_64 release bundle
+        env:
+          LIA_VERSION: ${{ inputs.lia_version }}
+        run: ./scripts/build-release.sh
+
+      - name: Verify tarball checksum and dry-run installer
+        run: |
+          cd dist
+          sha256sum -c *.tar.gz.sha256
+          TARBALL=$(ls -1 lia-local-ai-*-linux-x86_64.tar.gz | head -n 1)
+          ../scripts/install-lia-local-ai.sh --dry-run --bundle "$TARBALL"
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lia-local-ai-linux-x86_64
+          path: |
+            dist/lia-local-ai-*-linux-x86_64.tar.gz
+            dist/lia-local-ai-*-linux-x86_64.tar.gz.sha256
+
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/lia-local-ai-*-linux-x86_64.tar.gz
+            dist/lia-local-ai-*-linux-x86_64.tar.gz.sha256
+          generate_release_notes: true
