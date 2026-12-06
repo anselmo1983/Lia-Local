@@ -214,7 +214,7 @@ class TestLiaLocalAiLifecycle(unittest.TestCase):
             # Build minimal PATH with core utilities (bash, curl, python3, flock, sleep, sed, awk, rm, mkdir, chmod, id, uname) but NO browser openers
             safe_bin = self.tmp / "minimal-bin"
             safe_bin.mkdir(exist_ok=True)
-            for tool in ("bash", "curl", "python3", "flock", "sleep", "sed", "awk", "rm", "mkdir", "chmod", "id", "uname", "setsid", "nohup", "kill"):
+            for tool in ("bash", "curl", "python3", "flock", "sleep", "sed", "awk", "rm", "mv", "mkdir", "chmod", "id", "uname", "setsid", "nohup", "kill"):
                 found = shutil.which(tool)
                 if found:
                     dst = safe_bin / tool
@@ -245,11 +245,14 @@ class TestLiaLocalAiLifecycle(unittest.TestCase):
         self.assertEqual(len(opens), 1)
         self.assertIn(f"http://127.0.0.1:{port}/playground", opens[0])
 
-        # Verify PID file exists & child server is alive
-        pid_file = self.runtime_dir / f"serve-127.0.0.1_{port}.pid"
-        self.assertTrue(pid_file.exists())
-        child_pid = int(pid_file.read_text().strip())
+        # Verify structured state file exists (0600) & child server is alive
+        state_file = self.runtime_dir / f"serve-127.0.0.1_{port}.state"
+        self.assertTrue(state_file.exists())
+        self.assertEqual(stat.S_IMODE(state_file.stat().st_mode), 0o600)
+        state_kv = dict(line.split("=", 1) for line in state_file.read_text().strip().splitlines() if "=" in line)
+        child_pid = int(state_kv["pid"])
         self.assertTrue(pid_alive(child_pid))
+        self.assertTrue(state_kv.get("starttime"))
 
         # Check runtime dir permissions (0700)
         self.assertEqual(stat.S_IMODE(self.runtime_dir.stat().st_mode), 0o700)
@@ -266,7 +269,7 @@ class TestLiaLocalAiLifecycle(unittest.TestCase):
         proc.wait(timeout=5)
         time.sleep(0.2)
         self.assertFalse(pid_alive(child_pid), "Child server process must not remain orphaned after SIGTERM")
-        self.assertFalse(pid_file.exists(), "PID file must be cleaned on graceful shutdown")
+        self.assertFalse(state_file.exists(), "State file must be cleaned on graceful shutdown")
 
     # 2. Servidor já ativo (reutilização idempotente)
     def test_02_reuse_existing_server(self):
@@ -454,6 +457,99 @@ class TestLiaLocalAiLifecycle(unittest.TestCase):
         )
         self.assertNotEqual(r2.returncode, 0)
         self.assertFalse(self.browser_log.exists())
+
+    # 14. Gate 2: flock FD 9 is NOT inherited by detached --web server
+    def test_14_flock_fd_not_inherited(self):
+        port = get_free_port()
+        r = subprocess.run(
+            [str(LAUNCHER), "--web", f"127.0.0.1:{port}", "--no-browser"],
+            env=self.base_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        state_file = self.runtime_dir / f"serve-127.0.0.1_{port}.state"
+        state_kv = dict(line.split("=", 1) for line in state_file.read_text().strip().splitlines() if "=" in line)
+        child_pid = int(state_kv["pid"])
+        lock_file = str(self.runtime_dir / f"serve-127.0.0.1_{port}.lock")
+        fd_dir = Path(f"/proc/{child_pid}/fd")
+        if fd_dir.exists():
+            targets = [os.readlink(p) for p in fd_dir.iterdir() if p.is_symlink()]
+            self.assertNotIn(lock_file, targets, "Detached server must NOT inherit flock FD 9")
+
+    # 15. Gate 2: stale/reused PID state file never kills unrelated live process
+    def test_15_stale_state_and_pid_reuse_protection(self):
+        port = get_free_port()
+        bystander = subprocess.Popen(["sleep", "30"])
+        self.spawned_procs.append(bystander)
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        state_file = self.runtime_dir / f"serve-127.0.0.1_{port}.state"
+        state_file.write_text(f"pid={bystander.pid}\nstarttime=999999999\nuid={os.getuid()}\naddr=127.0.0.1:{port}\n")
+        r = subprocess.run(
+            [str(LAUNCHER), "--web", f"127.0.0.1:{port}", "--no-browser"],
+            env=self.base_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(pid_alive(bystander.pid), "Unrelated process with mismatched starttime must NEVER be killed")
+
+    # 16. Gate 2: non-loopback bind addresses rejected by default
+    def test_16_non_loopback_rejected_by_default(self):
+        for addr in ("0.0.0.0:18080", "192.168.18.10:18080"):
+            r = subprocess.run(
+                [str(LAUNCHER), "--serve", addr, "--no-browser"],
+                env=self.base_env(),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("refusing non-loopback", r.stderr)
+
+    # 17. Gate 1: production gateway key permission check fails fast without leaking key
+    def test_17_production_key_permission_guard(self):
+        key_file = self.tmp / "llama-api-key"
+        secret_val = "sk-synthetic-never-print-987654321"
+        key_file.write_text(secret_val)
+        key_file.chmod(0o644)  # insecure
+        env = self.base_env(extra={"LIA_SKIP_ENV_GUARDS": "0", "LIA_API_KEY_FILE": str(key_file)})
+        r = subprocess.run([str(LAUNCHER), "--version"], env=env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("insecure permissions", r.stderr)
+        self.assertNotIn(secret_val, r.stdout + r.stderr)
+
+    # 18. Gate 5: atomic installer + SHA-256 backup + Git-independent rollback in isolated temp HOME
+    def test_18_atomic_installer_and_rollback(self):
+        installer = REPO_ROOT / "scripts" / "install-lia-local-ai.sh"
+        inst_bin = self.tmp / "inst_bin"
+        inst_apps = self.tmp / "inst_apps"
+        inst_state = self.tmp / "inst_state"
+        inst_bin.mkdir()
+        orig_launcher = inst_bin / "lia-local-ai"
+        orig_content = "#!/usr/bin/env bash\necho ORIGINAL_PROD_LAUNCHER\n"
+        orig_launcher.write_text(orig_content)
+        orig_launcher.chmod(0o700)
+
+        env = os.environ.copy()
+        env["LIA_INSTALL_BIN_DIR"] = str(inst_bin)
+        env["LIA_INSTALL_APPS_DIR"] = str(inst_apps)
+        env["LIA_INSTALL_STATE_DIR"] = str(inst_state)
+
+        r_inst = subprocess.run([str(installer), "--install"], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(r_inst.returncode, 0, r_inst.stderr)
+        self.assertTrue((inst_apps / "lia-local-ai.desktop").exists())
+        self.assertNotEqual(orig_launcher.read_text(), orig_content)
+
+        r_stat = subprocess.run([str(installer), "--status"], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(r_stat.returncode, 0, r_stat.stderr)
+
+        r_rb = subprocess.run([str(installer), "--rollback"], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(r_rb.returncode, 0, r_rb.stderr)
+        self.assertEqual(orig_launcher.read_text(), orig_content, "Rollback must restore exact original launcher")
+        self.assertFalse((inst_apps / "lia-local-ai.desktop").exists(), "Rollback must remove newly added .desktop")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=LIA Local AI
+GenericName=Local AI Workbench
+Comment=Local-first AI workbench powered by AIChat
+Exec=lia-local-ai --web
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;Utility;
+Keywords=AI;LLM;Chat;Local;AIChat;LIA;
+StartupNotify=true
+StartupWMClass=chrome-127.0.0.1__playground-Default

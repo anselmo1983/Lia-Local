@@ -1859,21 +1859,29 @@
     }
 
     .connection-banner {
+      position: absolute;
+      top: 62px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 25;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 8px 16px;
-      border-bottom: 1px solid var(--border-subtle);
+      max-width: min(560px, calc(100% - 32px));
+      padding: 7px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-default);
       background: var(--bg-elevated);
+      box-shadow: var(--shadow-md);
       font-size: 0.8125rem;
       color: var(--fg-secondary);
     }
 
     .connection-banner.is-unavailable {
-      background: var(--danger-soft);
+      background: var(--bg-elevated);
       color: var(--fg-primary);
-      border-bottom-color: var(--border-default);
+      border-color: var(--danger);
     }
 
     .connection-banner-text {
@@ -2177,9 +2185,10 @@
         </div>
       </header>
 
-      <!-- Connection Lifecycle Banner (discreet, zero splash screen) -->
+      <!-- Connection Lifecycle Banner (zero-CLS floating bar, never flashes on fast local loads) -->
       <div class="connection-banner" :class="{ 'is-unavailable': serverState === 'unavailable' }"
-        x-cloak x-show="serverState !== 'ready'" role="status" aria-live="polite">
+        x-cloak x-show="serverState === 'unavailable' || (serverState === 'connecting' && showConnectingBanner)"
+        role="status" aria-live="polite">
         <div class="connection-banner-text">
           <span class="connection-dot" aria-hidden="true"></span>
           <span x-show="serverState === 'connecting'">Connecting to local LIA server…</span>
@@ -2555,6 +2564,7 @@
         focusMode: false,
         showPerfPanel: false,
         serverState: "connecting",
+        showConnectingBanner: false,
         serverError: "",
         perf: {
           state: "Idle",
@@ -2579,6 +2589,12 @@
         async loadServerCatalog() {
           this.serverState = "connecting";
           this.serverError = "";
+          this.showConnectingBanner = false;
+          const bannerTimer = setTimeout(() => {
+            if (this.serverState === "connecting") {
+              this.showConnectingBanner = true;
+            }
+          }, 180);
           let modelsOk = false;
           await Promise.all([
             fetchJSON(MODELS_API).then(models => {
@@ -2595,6 +2611,8 @@
               this.roles = [{ name: "", prompt: "" }, ...roles.filter(v => !!v.prompt)];
             }).catch(() => { }),
           ]);
+          clearTimeout(bannerTimer);
+          this.showConnectingBanner = false;
           this.serverState = modelsOk ? "ready" : "unavailable";
         },
 
