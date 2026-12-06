@@ -429,17 +429,6 @@ impl FederationClient {
         }
     }
 
-    pub async fn fetch_context(
-        &self,
-        mode: CognitiveMode,
-        query: &str,
-        budget: &TokenBudget,
-    ) -> FederatedContextResult {
-        let identity = FederationIdentity::from_config(None, None);
-        self.fetch_context_with_identity(mode, query, budget, &identity, MemoryScope::Collective)
-            .await
-    }
-
     pub async fn fetch_context_with_identity(
         &self,
         mode: CognitiveMode,
