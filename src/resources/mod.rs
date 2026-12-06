@@ -211,7 +211,9 @@ impl ResourceController {
         }
     }
 
-    pub fn try_admit_inference(&self) -> std::result::Result<AdmissionGuard, (ResourceState, String)> {
+    pub fn try_admit_inference(
+        &self,
+    ) -> std::result::Result<AdmissionGuard, (ResourceState, String)> {
         let mut guard = self.inner.lock();
         match guard.state {
             ResourceState::Available
@@ -501,10 +503,7 @@ impl ResourceController {
 
         // Confirm real unloading via GET /api/ps (never trust HTTP 200 blindly).
         tokio::time::sleep(Duration::from_millis(250)).await;
-        let remaining = self
-            .query_ollama_resident_models()
-            .await
-            .len();
+        let remaining = self.query_ollama_resident_models().await.len();
 
         if remaining == 0 {
             RuntimeActionResult {
@@ -668,18 +667,17 @@ impl ResourceController {
     }
 
     async fn collect_telemetry(&self) -> TelemetrySnapshot {
-        let (gpu_name, vram_total_mib, vram_used_mib, vram_free_mib, gpu_util_pct) =
-            read_nvidia_gpu_telemetry();
+        let gpu = read_nvidia_gpu_telemetry();
         let (ram_total_mib, ram_available_mib) = read_proc_meminfo();
         let inference_pss_mib = read_inference_pss_mib();
         let resident_models = self.query_ollama_resident_models().await;
 
         TelemetrySnapshot {
-            gpu_name,
-            vram_total_mib,
-            vram_used_mib,
-            vram_free_mib,
-            gpu_util_pct,
+            gpu_name: gpu.name,
+            vram_total_mib: gpu.total_mib,
+            vram_used_mib: gpu.used_mib,
+            vram_free_mib: gpu.free_mib,
+            gpu_util_pct: gpu.util_pct,
             ram_total_mib,
             ram_available_mib,
             inference_pss_mib,
@@ -780,7 +778,16 @@ fn persist_state_atomic(path: &Path, state: &InnerState) -> Result<()> {
     Ok(())
 }
 
-fn read_nvidia_gpu_telemetry() -> (Option<String>, Option<u64>, Option<u64>, Option<u64>, Option<u64>) {
+#[derive(Default)]
+struct GpuTelemetry {
+    name: Option<String>,
+    total_mib: Option<u64>,
+    used_mib: Option<u64>,
+    free_mib: Option<u64>,
+    util_pct: Option<u64>,
+}
+
+fn read_nvidia_gpu_telemetry() -> GpuTelemetry {
     let Ok(out) = Command::new("nvidia-smi")
         .args([
             "--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu",
@@ -788,10 +795,10 @@ fn read_nvidia_gpu_telemetry() -> (Option<String>, Option<u64>, Option<u64>, Opt
         ])
         .output()
     else {
-        return (None, None, None, None, None);
+        return GpuTelemetry::default();
     };
     if !out.status.success() {
-        return (None, None, None, None, None);
+        return GpuTelemetry::default();
     }
     let line = String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -800,15 +807,15 @@ fn read_nvidia_gpu_telemetry() -> (Option<String>, Option<u64>, Option<u64>, Opt
         .to_string();
     let parts: Vec<&str> = line.split(',').map(str::trim).collect();
     if parts.len() < 5 {
-        return (None, None, None, None, None);
+        return GpuTelemetry::default();
     }
-    (
-        Some(parts[0].to_string()),
-        parts[1].parse::<u64>().ok(),
-        parts[2].parse::<u64>().ok(),
-        parts[3].parse::<u64>().ok(),
-        parts[4].parse::<u64>().ok(),
-    )
+    GpuTelemetry {
+        name: Some(parts[0].to_string()),
+        total_mib: parts[1].parse::<u64>().ok(),
+        used_mib: parts[2].parse::<u64>().ok(),
+        free_mib: parts[3].parse::<u64>().ok(),
+        util_pct: parts[4].parse::<u64>().ok(),
+    }
 }
 
 pub fn parse_proc_meminfo(content: &str) -> (u64, u64) {
