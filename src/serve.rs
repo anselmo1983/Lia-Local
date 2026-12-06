@@ -248,6 +248,9 @@ impl Server {
             self.list_rags()
         } else if path == "/v1/rags/search" {
             self.search_rag(req).await
+        } else if path == "/" {
+            status = StatusCode::FOUND;
+            self.root_redirect()
         } else if path == "/playground" || path == "/playground.html" {
             self.playground_page()
         } else if path == "/arena" || path == "/arena.html" {
@@ -306,6 +309,13 @@ impl Server {
                 "Unauthorized: valid session token required",
             )),
         }
+    }
+
+    fn root_redirect(&self) -> Result<AppResponse> {
+        let res = Response::builder()
+            .header(hyper::header::LOCATION, "/playground")
+            .body(Full::new(Bytes::new()).boxed())?;
+        Ok(res)
     }
 
     fn playground_page(&self) -> Result<AppResponse> {
@@ -1730,7 +1740,10 @@ fn is_allowed_origin(origin: &str) -> bool {
     } else {
         rest.split(':').next().unwrap_or("")
     };
-    host == "127.0.0.1" || host == "localhost" || host.ends_with(".ts.net")
+    host == "127.0.0.1"
+        || host == "localhost"
+        || host == "lia-local.home"
+        || host.ends_with(".ts.net")
 }
 
 fn session_version(path: &Path) -> Option<String> {
@@ -1829,6 +1842,8 @@ mod tests {
         assert!(is_allowed_origin(
             "https://afcertus.tail050f5c.ts.net:18443"
         ));
+        assert!(is_allowed_origin("https://lia-local.home"));
+        assert!(is_allowed_origin("https://lia-local.home:443"));
         assert!(!is_allowed_origin("https://evil.example.com"));
         assert!(!is_allowed_origin("http://127.0.0.1.evil.com"));
         assert!(!is_allowed_origin("null"));
