@@ -139,6 +139,8 @@ pub struct Config {
     pub systemone_url: Option<String>,
     #[serde(default)]
     pub federation_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub federation_auto_ingest: bool,
 
     #[serde(default)]
     pub document_loaders: HashMap<String, String>,
@@ -219,6 +221,7 @@ impl Default for Config {
             cognitive_mode: Default::default(),
             systemone_url: None,
             federation_timeout_ms: None,
+            federation_auto_ingest: false,
 
             document_loaders: Default::default(),
 
@@ -1161,16 +1164,23 @@ impl Config {
             let sessions_dir = self.sessions_dir();
             let was_dirty = session.dirty();
             session.exit(&sessions_dir, self.working_mode.is_repl())?;
-            if was_dirty {
+            if was_dirty && self.federation_auto_ingest && !session.local_only() {
                 if let Some(summary) = session.summary_for_ingest() {
                     if let Ok(fed) = self.federation_client() {
                         let spool_path = self.spool_file();
                         let session_name = session.name().to_string();
                         let local_only = session.local_only();
+                        let auto_ingest = self.federation_auto_ingest;
                         if let Ok(handle) = tokio::runtime::Handle::try_current() {
                             handle.spawn(async move {
                                 let _ = fed
-                                    .ingest_summary(&spool_path, &session_name, &summary, local_only)
+                                    .ingest_summary(
+                                        &spool_path,
+                                        &session_name,
+                                        &summary,
+                                        local_only,
+                                        auto_ingest,
+                                    )
                                     .await;
                             });
                         }
@@ -1338,17 +1348,29 @@ impl Config {
         };
         config.write().discontinuous_last_message();
         if let Some((session_name, local_only)) = ingest_meta {
-            let (fed_res, spool_path) = {
+            let (fed_res, spool_path, auto_ingest) = {
                 let cfg = config.read();
-                (cfg.federation_client(), cfg.spool_file())
+                (
+                    cfg.federation_client(),
+                    cfg.spool_file(),
+                    cfg.federation_auto_ingest,
+                )
             };
-            if let Ok(fed) = fed_res {
-                let summary_clone = summary.clone();
-                tokio::spawn(async move {
-                    let _ = fed
-                        .ingest_summary(&spool_path, &session_name, &summary_clone, local_only)
-                        .await;
-                });
+            if auto_ingest && !local_only {
+                if let Ok(fed) = fed_res {
+                    let summary_clone = summary.clone();
+                    tokio::spawn(async move {
+                        let _ = fed
+                            .ingest_summary(
+                                &spool_path,
+                                &session_name,
+                                &summary_clone,
+                                local_only,
+                                auto_ingest,
+                            )
+                            .await;
+                    });
+                }
             }
         }
         Ok(())

@@ -14,13 +14,17 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     convert::Infallible,
+    fs::OpenOptions,
     net::IpAddr,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
+    time::{Duration, SystemTime},
 };
 use tokio::{
     net::TcpListener,
@@ -69,6 +73,7 @@ struct Server {
     models: Vec<Value>,
     roles: Vec<Role>,
     rags: Vec<String>,
+    session_token: String,
 }
 
 impl Server {
@@ -98,11 +103,27 @@ impl Server {
                 value
             })
             .collect();
+        let session_token = std::env::var("LIA_SERVE_AUTH_TOKEN")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var("AICHAT_SERVE_API_KEY")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .unwrap_or_else(|| {
+                format!(
+                    "{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                )
+            });
         Self {
             config,
             models,
             roles: Config::all_roles(),
             rags: Config::list_rags(),
+            session_token,
         }
     }
 
@@ -147,15 +168,54 @@ impl Server {
         let uri = req.uri().clone();
         let path = uri.path();
 
+        let is_protected_route =
+            path == "/v1/sessions"
+                || path.starts_with("/v1/sessions/")
+                || path.starts_with("/v1/federation/");
+
         if method == Method::OPTIONS {
             let mut res = Response::default();
             *res.status_mut() = StatusCode::NO_CONTENT;
-            set_cors_header(&mut res);
+            if !is_protected_route {
+                set_cors_header(&mut res);
+            }
             return Ok(res);
         }
 
         let mut status = StatusCode::OK;
-        let res = if path == "/v1/chat/completions" {
+        let res = if is_protected_route {
+            if let Err((auth_status, msg)) = self.authorize_protected_request(req.headers()) {
+                status = auth_status;
+                Err(anyhow!("{msg}"))
+            } else if path == "/v1/sessions" && method == Method::GET {
+                self.list_sessions_api()
+            } else if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+                if let Some(name) = rest.strip_suffix("/compress") {
+                    if method == Method::POST {
+                        self.compress_session_api(name).await
+                    } else {
+                        status = StatusCode::METHOD_NOT_ALLOWED;
+                        Err(anyhow!("Method Not Allowed"))
+                    }
+                } else if method == Method::GET {
+                    self.get_session_api(rest, &mut status)
+                } else if method == Method::PUT {
+                    self.put_session_api(rest, req, &mut status).await
+                } else if method == Method::DELETE {
+                    self.delete_session_api(rest, req.headers(), &mut status)
+                } else {
+                    status = StatusCode::METHOD_NOT_ALLOWED;
+                    Err(anyhow!("Method Not Allowed"))
+                }
+            } else if path == "/v1/federation/status" && method == Method::GET {
+                self.federation_status_api().await
+            } else if path == "/v1/federation/context" && method == Method::POST {
+                self.federation_context_api(req).await
+            } else {
+                status = StatusCode::NOT_FOUND;
+                Err(anyhow!("Not Found"))
+            }
+        } else if path == "/v1/chat/completions" {
             self.chat_completions(req).await
         } else if path == "/v1/embeddings" {
             self.embeddings(req).await
@@ -169,30 +229,6 @@ impl Server {
             self.list_rags()
         } else if path == "/v1/rags/search" {
             self.search_rag(req).await
-        } else if path == "/v1/sessions" && method == Method::GET {
-            self.list_sessions_api()
-        } else if let Some(rest) = path.strip_prefix("/v1/sessions/") {
-            if let Some(name) = rest.strip_suffix("/compress") {
-                if method == Method::POST {
-                    self.compress_session_api(name).await
-                } else {
-                    status = StatusCode::METHOD_NOT_ALLOWED;
-                    Err(anyhow!("Method Not Allowed"))
-                }
-            } else if method == Method::GET {
-                self.get_session_api(rest)
-            } else if method == Method::PUT {
-                self.put_session_api(rest, req).await
-            } else if method == Method::DELETE {
-                self.delete_session_api(rest)
-            } else {
-                status = StatusCode::METHOD_NOT_ALLOWED;
-                Err(anyhow!("Method Not Allowed"))
-            }
-        } else if path == "/v1/federation/status" && method == Method::GET {
-            self.federation_status_api().await
-        } else if path == "/v1/federation/context" && method == Method::POST {
-            self.federation_context_api(req).await
         } else if path == "/playground" || path == "/playground.html" {
             self.playground_page()
         } else if path == "/arena" || path == "/arena.html" {
@@ -215,14 +251,47 @@ impl Server {
             }
         };
         *res.status_mut() = status;
-        set_cors_header(&mut res);
+        if is_protected_route {
+            set_security_headers(&mut res);
+        } else {
+            set_cors_header(&mut res);
+        }
         Ok(res)
     }
 
+    fn authorize_protected_request(
+        &self,
+        headers: &http::HeaderMap,
+    ) -> std::result::Result<(), (StatusCode, &'static str)> {
+        if let Some(origin) = headers.get(http::header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            if !is_allowed_origin(origin) {
+                return Err((StatusCode::FORBIDDEN, "Forbidden origin"));
+            }
+        }
+        let provided = headers
+            .get("x-lia-session-token")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| {
+                headers
+                    .get(http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+            });
+        match provided {
+            Some(tok) if constant_time_eq(tok.as_bytes(), self.session_token.as_bytes()) => Ok(()),
+            _ => Err((StatusCode::UNAUTHORIZED, "Unauthorized: valid session token required")),
+        }
+    }
+
     fn playground_page(&self) -> Result<AppResponse> {
-        let res = Response::builder()
+        let html = String::from_utf8_lossy(PLAYGROUND_HTML).replace(
+            "__LIA_SESSION_TOKEN__",
+            &self.session_token,
+        );
+        let mut res = Response::builder()
             .header("Content-Type", "text/html; charset=utf-8")
-            .body(Full::new(Bytes::from(PLAYGROUND_HTML)).boxed())?;
+            .body(Full::new(Bytes::from(html)).boxed())?;
+        set_security_headers(&mut res);
         Ok(res)
     }
 
@@ -336,16 +405,19 @@ impl Server {
         Ok(res)
     }
 
-    fn get_session_api(&self, raw_name: &str) -> Result<AppResponse> {
+    fn get_session_api(&self, raw_name: &str, status: &mut StatusCode) -> Result<AppResponse> {
         let name = Self::validate_session_name(raw_name)?;
         let path = self.config.session_file(&name);
         if !path.is_file() {
+            *status = StatusCode::NOT_FOUND;
             bail!("Session '{name}' not found");
         }
+        let version = session_version(&path).unwrap_or_default();
         let session = Session::load(&self.config, &name, &path)?;
         let data = json!({
             "id": name,
             "name": name,
+            "version": version,
             "model": session.model_id(),
             "temperature": session.temperature(),
             "top_p": session.top_p(),
@@ -358,6 +430,7 @@ impl Server {
         });
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
+            .header("ETag", format!("\"{version}\""))
             .body(Full::new(Bytes::from(data.to_string())).boxed())?;
         Ok(res)
     }
@@ -366,11 +439,23 @@ impl Server {
         &self,
         raw_name: &str,
         req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
     ) -> Result<AppResponse> {
         let name = Self::validate_session_name(raw_name)?;
+        let if_match = req
+            .headers()
+            .get(http::header::IF_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().trim_matches('"').to_string());
         let req_body = req.collect().await?.to_bytes();
         let body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid session json, {err}"))?;
+
+        let expected_version = body["expected_version"]
+            .as_str()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or(if_match);
 
         let raw_messages = body["messages"]
             .as_array()
@@ -384,6 +469,26 @@ impl Server {
         let local_only = body["local_only"].as_bool();
 
         let path = self.config.session_file(&name);
+        let _lock = SessionFileLock::acquire(&path)?;
+
+        if path.is_file() {
+            let current_version = session_version(&path).unwrap_or_default();
+            if let Some(exp) = expected_version.as_deref() {
+                if exp != current_version {
+                    *status = StatusCode::CONFLICT;
+                    let conflict = json!({
+                        "error": "conflict",
+                        "message": "Session was modified concurrently; reload before saving",
+                        "current_version": current_version,
+                    });
+                    let res = Response::builder()
+                        .header("Content-Type", "application/json; charset=utf-8")
+                        .body(Full::new(Bytes::from(conflict.to_string())).boxed())?;
+                    return Ok(res);
+                }
+            }
+        }
+
         let mut session = if path.is_file() {
             Session::load(&self.config, &name, &path)
                 .unwrap_or_else(|_| Session::new(&self.config, &name))
@@ -393,26 +498,47 @@ impl Server {
         session.update_from_api(model_id, temperature, top_p, role_name, local_only, messages);
         session.save(&name, &path, false)?;
 
+        let new_version = session_version(&path).unwrap_or_default();
         let needs_compress = session.need_compress(self.config.compress_threshold);
         let data = json!({
             "id": name,
             "name": name,
             "saved": true,
+            "version": new_version,
             "tokens": session.tokens(),
             "needs_compress": needs_compress,
             "local_only": session.local_only(),
         });
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
+            .header("ETag", format!("\"{new_version}\""))
             .body(Full::new(Bytes::from(data.to_string())).boxed())?;
         Ok(res)
     }
 
-    fn delete_session_api(&self, raw_name: &str) -> Result<AppResponse> {
+    fn delete_session_api(
+        &self,
+        raw_name: &str,
+        headers: &http::HeaderMap,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let confirmed = headers
+            .get("x-lia-confirm-delete")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if !confirmed {
+            *status = StatusCode::PRECONDITION_REQUIRED;
+            bail!("Explicit confirmation header 'X-LIA-Confirm-Delete: true' is required");
+        }
         let name = Self::validate_session_name(raw_name)?;
         let path = self.config.session_file(&name);
+        let _lock = SessionFileLock::acquire(&path)?;
         if path.is_file() {
             std::fs::remove_file(&path)?;
+            info!("AUDIT session_delete name={name} status=deleted");
+        } else {
+            info!("AUDIT session_delete name={name} status=not_found");
         }
         let data = json!({ "id": name, "deleted": true });
         let res = Response::builder()
@@ -427,6 +553,7 @@ impl Server {
         if !path.is_file() {
             bail!("Session '{name}' not found");
         }
+        let _lock = SessionFileLock::acquire(&path)?;
         let mut cfg = self.config.clone();
         cfg.use_session(Some(&name))?;
         let global_cfg = Arc::new(RwLock::new(cfg));
@@ -440,14 +567,17 @@ impl Server {
                 (0, 0)
             }
         };
+        let new_version = session_version(&path).unwrap_or_default();
         let data = json!({
             "id": name,
             "compressed": true,
+            "version": new_version,
             "tokens": tokens,
             "compressed_count": compressed_count,
         });
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
+            .header("ETag", format!("\"{new_version}\""))
             .body(Full::new(Bytes::from(data.to_string())).boxed())?;
         Ok(res)
     }
@@ -465,6 +595,7 @@ impl Server {
             "online": online,
             "systemone_url": base_url,
             "default_mode": self.config.cognitive_mode().as_str(),
+            "auto_ingest": self.config.federation_auto_ingest,
             "pending_spool": pending_spool,
         });
         let res = Response::builder()
@@ -477,20 +608,45 @@ impl Server {
         let req_body = req.collect().await?.to_bytes();
         let body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid federation request json, {err}"))?;
+        let local_only = body["local_only"].as_bool().unwrap_or(false);
+        if local_only {
+            let data = json!({
+                "mode": "local",
+                "context": "",
+                "sources": [],
+                "status": { "state": "local-only", "detail": "Session marked local-only; federation blocked" },
+            });
+            let res = Response::builder()
+                .header("Content-Type", "application/json; charset=utf-8")
+                .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+            return Ok(res);
+        }
         let mode_str = body["mode"].as_str().unwrap_or("hybrid");
         let query = body["query"].as_str().unwrap_or("");
         let model_id = body["model"].as_str().unwrap_or(DEFAULT_MODEL_NAME);
+        let history_tokens_used = body["history_tokens_used"].as_u64().unwrap_or(0) as usize;
+        let requested_max_output = body["max_output_tokens"].as_u64().map(|v| v as usize);
 
         let mode = mode_str.parse::<crate::federation::CognitiveMode>()?;
-        let max_input_tokens = if model_id == DEFAULT_MODEL_NAME {
-            self.config.model.max_input_tokens()
+        let active_model = if model_id == DEFAULT_MODEL_NAME {
+            Some(self.config.model.clone())
         } else {
             Model::retrieve_model(&self.config, model_id, ModelType::Chat)
                 .ok()
-                .and_then(|m| m.max_input_tokens())
-                .or_else(|| self.config.model.max_input_tokens())
+                .or_else(|| Some(self.config.model.clone()))
         };
-        let budget = crate::federation::TokenBudget::for_context_window(max_input_tokens);
+        let max_input_tokens = active_model.as_ref().and_then(|m| m.max_input_tokens());
+        let max_output_tokens = requested_max_output.or_else(|| {
+            active_model
+                .as_ref()
+                .and_then(|m| m.max_output_tokens())
+                .and_then(|v| usize::try_from(v).ok())
+        });
+        let budget = crate::federation::TokenBudget::compute(
+            max_input_tokens,
+            max_output_tokens,
+            history_tokens_used,
+        );
         let fed = self.config.federation_client()?;
         let result = fed.fetch_context(mode, query, &budget).await;
         let data = json!({
@@ -500,6 +656,7 @@ impl Server {
             "status": result.status,
             "budget": {
                 "context_window": budget.context_window,
+                "output_reserve_tokens": budget.output_reserve_tokens,
                 "history_tokens": budget.history_tokens,
                 "local_rag_tokens": budget.local_rag_tokens,
                 "federated_context_tokens": budget.federated_context_tokens,
@@ -1210,4 +1367,172 @@ fn parse_tools(tools: Option<Vec<Value>>) -> Result<Option<Vec<FunctionDeclarati
         }
     }
     Ok(Some(functions))
+}
+
+fn set_security_headers(res: &mut AppResponse) {
+    res.headers_mut().insert(
+        hyper::header::X_CONTENT_TYPE_OPTIONS,
+        hyper::header::HeaderValue::from_static("nosniff"),
+    );
+    res.headers_mut().insert(
+        hyper::header::X_FRAME_OPTIONS,
+        hyper::header::HeaderValue::from_static("DENY"),
+    );
+    res.headers_mut().insert(
+        hyper::header::REFERRER_POLICY,
+        hyper::header::HeaderValue::from_static("no-referrer"),
+    );
+    res.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_allowed_origin(origin: &str) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    let host_port = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"));
+    let Some(rest) = host_port else {
+        return false;
+    };
+    if rest.contains('/') || rest.contains('@') {
+        return false;
+    }
+    let host = if let Some(h) = rest.strip_prefix("[::1]") {
+        if h.is_empty() || h.starts_with(':') {
+            return true;
+        }
+        return false;
+    } else {
+        rest.split(':').next().unwrap_or("")
+    };
+    host == "127.0.0.1" || host == "localhost" || host.ends_with(".ts.net")
+}
+
+fn session_version(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Some(out)
+}
+
+struct SessionFileLock {
+    lock_path: PathBuf,
+}
+
+impl SessionFileLock {
+    fn acquire(session_path: &Path) -> Result<Self> {
+        let parent = session_path.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let fname = session_path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or("session");
+        let lock_path = parent.join(format!(".{fname}.lock"));
+
+        for _ in 0..40 {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => return Ok(Self { lock_path }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = std::fs::metadata(&lock_path) {
+                        if let Ok(modified) = meta.modified() {
+                            if SystemTime::now()
+                                .duration_since(modified)
+                                .unwrap_or_default()
+                                > Duration::from_secs(15)
+                            {
+                                let _ = std::fs::remove_file(&lock_path);
+                                continue;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        bail!("Session is currently locked by another concurrent writer")
+    }
+}
+
+impl Drop for SessionFileLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_session_name_blocks_traversal() {
+        assert_eq!(Server::validate_session_name("omarchy").unwrap(), "omarchy");
+        assert_eq!(
+            Server::validate_session_name("web-2026-chat").unwrap(),
+            "web-2026-chat"
+        );
+        assert!(Server::validate_session_name("").is_err());
+        assert!(Server::validate_session_name("..").is_err());
+        assert!(Server::validate_session_name("../etc/passwd").is_err());
+        assert!(Server::validate_session_name("%2e%2e%2fsecret").is_err());
+        assert!(Server::validate_session_name("a/b").is_err());
+        assert!(Server::validate_session_name("a\\b").is_err());
+    }
+
+    #[test]
+    fn test_constant_time_eq() {
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+    }
+
+    #[test]
+    fn test_is_allowed_origin() {
+        assert!(is_allowed_origin("http://127.0.0.1:18080"));
+        assert!(is_allowed_origin("http://localhost:8000"));
+        assert!(is_allowed_origin("https://omarchy.tail1234.ts.net:18443"));
+        assert!(!is_allowed_origin("https://evil.example.com"));
+        assert!(!is_allowed_origin("http://127.0.0.1.evil.com"));
+        assert!(!is_allowed_origin("null"));
+    }
+
+    #[test]
+    fn test_session_file_lock_and_version() {
+        let dir = std::env::temp_dir().join(format!("lia_serve_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("test.yaml");
+        std::fs::write(&p, "model: default\nmessages: []\n").unwrap();
+        let v1 = session_version(&p).unwrap();
+        assert_eq!(v1.len(), 64);
+        {
+            let _lock = SessionFileLock::acquire(&p).unwrap();
+            assert!(dir.join(".test.yaml.lock").exists());
+        }
+        assert!(!dir.join(".test.yaml.lock").exists());
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_dir(&dir);
+    }
 }

@@ -4,6 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="lia-session-token" content="__LIA_SESSION_TOKEN__">
   <link rel="icon" href="data:;base64,iVBORw0KGgo=">
   <title>LIA Local AI · Playground</title>
   <link rel="stylesheet" href="//unpkg.com/katex@0.16.11/dist/katex.min.css">
@@ -2666,6 +2667,7 @@
         sessionMode: false,
         sessionTitle: "",
         selectSessionId: null,
+        sessionVersion: "",
         sessionLocalOnly: false,
         compressedCount: 0,
         sessions: [],
@@ -3096,6 +3098,7 @@
           this.sessionMode = false;
           this.sessionTitle = "";
           this.selectSessionId = null;
+          this.sessionVersion = "";
           this.sessionLocalOnly = false;
           this.compressedCount = 0;
           this.resetPerf();
@@ -3105,7 +3108,7 @@
 
         async loadSessions() {
           try {
-            const res = await fetch(SESSIONS_API, { headers: getHeaders() });
+            const res = await fetch(SESSIONS_API, { headers: getSessionHeaders() });
             if (!res.ok) return;
             const payload = await res.json();
             const list = Array.isArray(payload?.data) ? payload.data : [];
@@ -3127,7 +3130,7 @@
 
         async loadFederationStatus() {
           try {
-            const res = await fetch(FEDERATION_STATUS_API, { headers: getHeaders() });
+            const res = await fetch(FEDERATION_STATUS_API, { headers: getSessionHeaders() });
             if (!res.ok) return;
             const data = await res.json();
             this.federationStatus = {
@@ -3170,8 +3173,9 @@
           try {
             const res = await fetch(`${SESSIONS_API}/${encodeURIComponent(sessionName)}`, {
               method: "PUT",
-              headers: getHeaders(),
+              headers: getSessionHeaders(),
               body: JSON.stringify({
+                expected_version: this.sessionVersion || undefined,
                 model: this.settings.model,
                 temperature: this.settings.temperature,
                 top_p: this.settings.top_p,
@@ -3180,19 +3184,28 @@
                 messages: validMessages,
               }),
             });
+            if (res.status === 409) {
+              toast("Session changed externally (CLI/other tab). Reloading latest.");
+              const currentId = this.selectSessionId;
+              this.selectSessionId = null;
+              if (currentId) await this.handleSelectSession(currentId);
+              return;
+            }
             if (!res.ok) return;
             const saved = await res.json();
             this.selectSessionId = saved.id || sessionName;
+            this.sessionVersion = saved.version || "";
             await this.loadSessions();
             if (saved.needs_compress) {
               toast("Compressing session context…");
               fetch(`${SESSIONS_API}/${encodeURIComponent(this.selectSessionId)}/compress`, {
                 method: "POST",
-                headers: getHeaders(),
+                headers: getSessionHeaders(),
               })
                 .then(r => r.ok ? r.json() : null)
                 .then(data => {
                   if (data?.compressed) {
+                    this.sessionVersion = data.version || this.sessionVersion;
                     this.compressedCount = data.compressed_count || this.compressedCount + 1;
                     toast("Session compressed & synced");
                     this.loadSessions();
@@ -3215,7 +3228,7 @@
           }
           if (session.fromServer) {
             try {
-              const res = await fetch(`${SESSIONS_API}/${encodeURIComponent(id)}`, { headers: getHeaders() });
+              const res = await fetch(`${SESSIONS_API}/${encodeURIComponent(id)}`, { headers: getSessionHeaders() });
               if (!res.ok) throw new Error("Failed to load session");
               const data = await res.json();
               if (this.asking) {
@@ -3243,6 +3256,7 @@
               this.settings.top_p = data.top_p ?? null;
               this.settings.role = data.role || "";
               this.sessionLocalOnly = !!data.local_only;
+              this.sessionVersion = data.version || "";
               this.compressedCount = data.compressed_count || 0;
               this.sessionMode = this.messages.length > 0;
               this.sessionTitle = session.sessionTitle || data.name;
@@ -3330,16 +3344,20 @@
             if (this.settings.rag && rawQuery) {
               ragContext = await this.searchRag(this.settings.rag, rawQuery);
             }
-            if (["memory", "research", "systemone", "hybrid"].includes(this.settings.mode) && rawQuery) {
+            if (!this.sessionLocalOnly && ["memory", "research", "systemone", "hybrid"].includes(this.settings.mode) && rawQuery) {
               try {
+                const historyChars = body.messages.reduce((acc, m) => acc + (typeof m.content === "string" ? m.content.length : 0), 0);
                 const fedRes = await fetch(FEDERATION_CONTEXT_API, {
                   method: "POST",
-                  headers: getHeaders(),
+                  headers: getSessionHeaders(),
                   signal: this.askAbortController.signal,
                   body: JSON.stringify({
                     mode: this.settings.mode,
                     query: rawQuery,
                     model: this.settings.model,
+                    local_only: this.sessionLocalOnly,
+                    history_tokens_used: Math.ceil(historyChars / 4),
+                    max_output_tokens: this.settings.max_output_tokens || undefined,
                   }),
                 });
                 if (fedRes.ok) {
@@ -3584,6 +3602,16 @@
       };
       if (API_KEY) {
         headers["authorization"] = `Bearer ${API_KEY}`;
+      }
+      return headers;
+    }
+
+    function getSessionHeaders() {
+      const headers = getHeaders();
+      const meta = document.querySelector('meta[name="lia-session-token"]');
+      const token = meta?.getAttribute("content") || "";
+      if (token && token !== "__LIA_SESSION_TOKEN__") {
+        headers["x-lia-session-token"] = token;
       }
       return headers;
     }
