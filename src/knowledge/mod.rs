@@ -1,4 +1,4 @@
-use crate::federation::{FederationClient, FederationIdentity, MemoryScope, redact_secrets};
+use crate::federation::{redact_secrets, FederationClient, FederationIdentity, MemoryScope};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -215,7 +215,10 @@ impl KnowledgeLifecycleClient {
             .await;
 
         match mem_resp {
-            Ok(resp) if resp.status() == reqwest::StatusCode::FORBIDDEN || resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+            Ok(resp)
+                if resp.status() == reqwest::StatusCode::FORBIDDEN
+                    || resp.status() == reqwest::StatusCode::UNAUTHORIZED =>
+            {
                 return RetrievalFirstResult {
                     stage: "RETRIEVE".into(),
                     query: query.to_string(),
@@ -483,7 +486,9 @@ pub fn evaluate_candidate(input: &CuratedCandidateInput) -> CurationDecision {
             reasons.push("Duplicate content detected via checksum/fingerprint".into());
         }
         if input.expired {
-            reasons.push("Temporal validity expired; candidate marked KILL (dry-run review only)".into());
+            reasons.push(
+                "Temporal validity expired; candidate marked KILL (dry-run review only)".into(),
+            );
         }
         if sanitized.is_empty() {
             reasons.push("Empty content".into());
@@ -503,7 +508,9 @@ pub fn evaluate_candidate(input: &CuratedCandidateInput) -> CurationDecision {
 
     if input.contradictory || input.sources.is_empty() {
         if input.contradictory {
-            reasons.push("Contradictory evidence detected; requires human/SystemOne revalidation".into());
+            reasons.push(
+                "Contradictory evidence detected; requires human/SystemOne revalidation".into(),
+            );
         }
         if input.sources.is_empty() {
             reasons.push("Missing provenance/sources; held in WATCH".into());
@@ -554,7 +561,12 @@ pub fn build_governed_cleanup_plan(candidates: &[CleanupCandidateInput]) -> Clea
                 "Artifact is marked protected; cleanup blocked".to_string(),
                 "No changes (protected artifact preserved)".to_string(),
             )
-        } else if is_shared && matches!(c.action, CleanupAction::PhysicalDelete | CleanupAction::Deindex) {
+        } else if is_shared
+            && matches!(
+                c.action,
+                CleanupAction::PhysicalDelete | CleanupAction::Deindex
+            )
+        {
             (
                 true,
                 "BLOCKED_SHARED_REFERENCE".to_string(),

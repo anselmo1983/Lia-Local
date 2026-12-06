@@ -650,7 +650,9 @@ pub async fn run_repl_command(
                     let plan = crate::knowledge::build_governed_cleanup_plan(&[]);
                     println!("{}", serde_json::to_string_pretty(&plan)?);
                 }
-                _ => println!("Usage: .knowledge query <text> | .knowledge curation | .knowledge cleanup"),
+                _ => println!(
+                    "Usage: .knowledge query <text> | .knowledge curation | .knowledge cleanup"
+                ),
             },
             ".agent" => match split_first_arg(args) {
                 Some((agent_name, args)) => {

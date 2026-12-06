@@ -1157,9 +1157,8 @@ impl Server {
         status: &mut StatusCode,
     ) -> Result<AppResponse> {
         let req_body = req.collect().await?.to_bytes();
-        let candidate: crate::knowledge::CuratedCandidateInput =
-            serde_json::from_slice(&req_body)
-                .map_err(|err| anyhow!("Invalid curate candidate json, {err}"))?;
+        let candidate: crate::knowledge::CuratedCandidateInput = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid curate candidate json, {err}"))?;
         let identity = crate::federation::FederationIdentity::from_config(
             self.config.federation_profile.as_deref(),
             self.config.federation_namespace.as_deref(),
@@ -1197,10 +1196,7 @@ impl Server {
             .transpose()
             .map_err(|err| anyhow!("Invalid cleanup candidates, {err}"))?
             .unwrap_or_default();
-        info!(
-            "AUDIT knowledge_cleanup_dry_run count={}",
-            candidates.len()
-        );
+        info!("AUDIT knowledge_cleanup_dry_run count={}", candidates.len());
         let plan = crate::knowledge::build_governed_cleanup_plan(&candidates);
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
