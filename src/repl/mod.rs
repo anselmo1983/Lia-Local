@@ -31,7 +31,7 @@ use std::{env, process};
 
 const MENU_NAME: &str = "completion_menu";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 42]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Show this help guide", AssertState::pass()),
         ReplCommand::new(".info", "Show system info", AssertState::pass()),
@@ -158,6 +158,11 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
         ReplCommand::new(
             ".skill",
             "Execute an authorized federated skill via CT112",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".knowledge",
+            "Federated Knowledge Lifecycle (query <q>, curation, cleanup)",
             AssertState::pass(),
         ),
         ReplCommand::new(
@@ -595,6 +600,57 @@ pub async fn run_repl_command(
                     println!("{}", serde_json::to_string_pretty(&rec)?);
                 }
                 None => println!("Usage: .skill <skill_id> [input]"),
+            },
+            ".knowledge" => match split_first_arg(args) {
+                Some(("query", Some(q))) => {
+                    let (fed, identity, local_only) = {
+                        let cfg = config.read();
+                        let lo = cfg
+                            .session
+                            .as_ref()
+                            .map(|s| s.local_only())
+                            .unwrap_or(false);
+                        (
+                            cfg.federation_client()?,
+                            crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            ),
+                            lo,
+                        )
+                    };
+                    let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+                    let res = kc
+                        .retrieval_first_query(
+                            q,
+                            true,
+                            local_only,
+                            &identity,
+                            crate::federation::MemoryScope::Collective,
+                        )
+                        .await;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                Some(("curation", _)) => {
+                    let (fed, identity) = {
+                        let cfg = config.read();
+                        (
+                            cfg.federation_client()?,
+                            crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            ),
+                        )
+                    };
+                    let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+                    let queue = kc.fetch_curation_queue(&identity).await;
+                    println!("{}", serde_json::to_string_pretty(&queue)?);
+                }
+                Some(("cleanup", _)) => {
+                    let plan = crate::knowledge::build_governed_cleanup_plan(&[]);
+                    println!("{}", serde_json::to_string_pretty(&plan)?);
+                }
+                _ => println!("Usage: .knowledge query <text> | .knowledge curation | .knowledge cleanup"),
             },
             ".agent" => match split_first_arg(args) {
                 Some((agent_name, args)) => {

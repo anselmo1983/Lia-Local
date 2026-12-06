@@ -2561,6 +2561,35 @@
 
           <div class="inspector-divider"></div>
 
+          <div class="control" aria-label="Knowledge Lifecycle Center">
+            <label>
+              <span>Knowledge Lifecycle</span>
+              <span class="control-hint" x-text="knowledgeLastResult ? (knowledgeLastResult.stage + ' · ' + knowledgeLastResult.status) : 'Retrieval-First'"></span>
+            </label>
+            <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+              <input type="text" x-model="knowledgeQuery" placeholder="Retrieval-first query…" :disabled="sessionLocalOnly || knowledgeBusy" style="flex: 1; font-size: 11px;">
+              <button type="button" class="btn-secondary" @click="runKnowledgeQuery()" :disabled="knowledgeBusy || !knowledgeQuery.trim() || sessionLocalOnly" style="font-size: 11px; padding: 4px 8px;">
+                <span x-text="knowledgeBusy ? '…' : 'Query'"></span>
+              </button>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px;">
+              <button type="button" class="btn-secondary" @click="loadKnowledgeCuration()" :disabled="knowledgeBusy" style="font-size: 11px; padding: 5px 8px;">
+                Curation Queue
+              </button>
+              <button type="button" class="btn-secondary" @click="runKnowledgeCleanupDryRun()" :disabled="knowledgeBusy" style="font-size: 11px; padding: 5px 8px;">
+                Cleanup Dry-Run
+              </button>
+            </div>
+            <template x-if="knowledgeLastResult">
+              <div style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 4px; max-height: 110px; overflow: auto; white-space: pre-wrap; word-break: break-word;">
+                <div><strong x-text="knowledgeLastResult.authority || 'CT112'"></strong> · <span x-text="knowledgeLastResult.reused_existing ? 'Reused CT113' : (knowledgeLastResult.research_triggered ? 'Researched CT114' : knowledgeLastResult.status)"></span></div>
+                <div x-text="JSON.stringify(knowledgeLastResult.existing_hits?.length ? knowledgeLastResult.existing_hits : (knowledgeLastResult.research_evidence || knowledgeLastResult)).slice(0, 300)"></div>
+              </div>
+            </template>
+          </div>
+
+          <div class="inspector-divider"></div>
+
           <div class="control" aria-label="Federated Capabilities">
             <label>
               <span>Federated Capabilities</span>
@@ -2729,6 +2758,7 @@
     const FEDERATION_SYNC_API = API_BASE + "/federation/sync";
     const RESOURCES_API = API_BASE + "/resources";
     const CAPABILITIES_API = API_BASE + "/capabilities";
+    const KNOWLEDGE_API = API_BASE + "/knowledge";
 
     document.addEventListener("alpine:init", () => {
       setupMarked();
@@ -2805,6 +2835,9 @@
         skillInput: "",
         capabilityBusy: false,
         lastCapabilityExec: null,
+        knowledgeQuery: "",
+        knowledgeBusy: false,
+        knowledgeLastResult: null,
         theme: document.documentElement.getAttribute("data-theme") || "dark",
         sessionsRailOpen: window.innerWidth >= 1100,
         inspectorOpen: false,
@@ -3322,6 +3355,73 @@
             toast(`Resource ${action} error`);
           } finally {
             this.resourceBusy = false;
+          }
+        },
+
+        async runKnowledgeQuery() {
+          if (!this.knowledgeQuery.trim() || this.knowledgeBusy || this.sessionLocalOnly) return;
+          this.knowledgeBusy = true;
+          try {
+            const res = await fetch(`${KNOWLEDGE_API}/query`, {
+              method: "POST",
+              headers: getSessionHeaders(),
+              body: JSON.stringify({
+                query: this.knowledgeQuery.trim(),
+                allow_research: true,
+                local_only: this.sessionLocalOnly,
+                scope: this.settings.scope || "collective",
+                profile_id: this.settings.profileId || undefined,
+              }),
+            });
+            const data = await res.json();
+            this.knowledgeLastResult = data;
+            toast(`Knowledge ${data.stage || "QUERY"}: ${data.status || res.status}`);
+          } catch {
+            toast("Knowledge query failed (offline)");
+          } finally {
+            this.knowledgeBusy = false;
+          }
+        },
+
+        async loadKnowledgeCuration() {
+          this.knowledgeBusy = true;
+          try {
+            const res = await fetch(`${KNOWLEDGE_API}/curation`, { headers: getSessionHeaders() });
+            const data = await res.json();
+            this.knowledgeLastResult = {
+              stage: "CURATE",
+              status: data.online ? "online" : "offline",
+              authority: data.authority,
+              queue: data.queue,
+            };
+            toast(data.online ? "Loaded CT112 curation queue" : "Curation queue offline");
+          } catch {
+            toast("Curation queue unavailable");
+          } finally {
+            this.knowledgeBusy = false;
+          }
+        },
+
+        async runKnowledgeCleanupDryRun() {
+          this.knowledgeBusy = true;
+          try {
+            const res = await fetch(`${KNOWLEDGE_API}/cleanup/dry-run`, {
+              method: "POST",
+              headers: getSessionHeaders(),
+              body: JSON.stringify({ candidates: [] }),
+            });
+            const data = await res.json();
+            this.knowledgeLastResult = {
+              stage: "RETIRE",
+              status: "dry_run",
+              authority: "SystemOne Governance (Dry-Run)",
+              ...data,
+            };
+            toast(`Cleanup dry-run: ${data.eligible_count || 0} eligible, ${data.blocked_count || 0} blocked`);
+          } catch {
+            toast("Cleanup dry-run failed");
+          } finally {
+            this.knowledgeBusy = false;
           }
         },
 

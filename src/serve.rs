@@ -177,7 +177,8 @@ impl Server {
             || path.starts_with("/v1/sessions/")
             || path.starts_with("/v1/federation/")
             || path.starts_with("/v1/resources/")
-            || path.starts_with("/v1/capabilities/");
+            || path.starts_with("/v1/capabilities/")
+            || path.starts_with("/v1/knowledge/");
 
         if method == Method::OPTIONS {
             let mut res = Response::default();
@@ -241,6 +242,14 @@ impl Server {
                 self.capabilities_a2a_validate_api(req).await
             } else if path == "/v1/capabilities/history" && method == Method::GET {
                 self.capabilities_history_api()
+            } else if path == "/v1/knowledge/query" && method == Method::POST {
+                self.knowledge_query_api(req, &mut status).await
+            } else if path == "/v1/knowledge/curation" && method == Method::GET {
+                self.knowledge_curation_api().await
+            } else if path == "/v1/knowledge/curate" && method == Method::POST {
+                self.knowledge_curate_api(req, &mut status).await
+            } else if path == "/v1/knowledge/cleanup/dry-run" && method == Method::POST {
+                self.knowledge_cleanup_dry_run_api(req).await
             } else {
                 status = StatusCode::NOT_FOUND;
                 Err(anyhow!("Not Found"))
@@ -1088,6 +1097,114 @@ impl Server {
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
             .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn knowledge_query_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid knowledge query json, {err}"))?;
+        let query = body["query"].as_str().unwrap_or("");
+        let allow_research = body["allow_research"].as_bool().unwrap_or(true);
+        let local_only = body["local_only"].as_bool().unwrap_or(false);
+        let scope = body["scope"]
+            .as_str()
+            .unwrap_or("collective")
+            .parse::<crate::federation::MemoryScope>()?;
+        let profile_id = body["profile_id"]
+            .as_str()
+            .or(self.config.federation_profile.as_deref());
+        let namespace = body["namespace"]
+            .as_str()
+            .or(self.config.federation_namespace.as_deref());
+        let identity = crate::federation::FederationIdentity::from_config(profile_id, namespace);
+        let fed = self.config.federation_client()?;
+        let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+        info!("AUDIT knowledge_query allow_research={allow_research} local_only={local_only}");
+        let result = kc
+            .retrieval_first_query(query, allow_research, local_only, &identity, scope)
+            .await;
+        if result.status == "blocked_local_only" || result.status == "access_denied" {
+            *status = StatusCode::FORBIDDEN;
+        }
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&result)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn knowledge_curation_api(&self) -> Result<AppResponse> {
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let fed = self.config.federation_client()?;
+        let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+        let queue = kc.fetch_curation_queue(&identity).await;
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(queue.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn knowledge_curate_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let candidate: crate::knowledge::CuratedCandidateInput =
+            serde_json::from_slice(&req_body)
+                .map_err(|err| anyhow!("Invalid curate candidate json, {err}"))?;
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let fed = self.config.federation_client()?;
+        let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+        info!("AUDIT knowledge_curate title={}", candidate.title);
+        let decision = kc
+            .evaluate_and_optionally_promote(&candidate, &identity)
+            .await;
+        if candidate.local_only || candidate.scope == crate::federation::MemoryScope::PrivateLocal {
+            *status = StatusCode::FORBIDDEN;
+        }
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&decision)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn knowledge_cleanup_dry_run_api(
+        &self,
+        req: hyper::Request<Incoming>,
+    ) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = if req_body.is_empty() {
+            json!({ "candidates": [] })
+        } else {
+            serde_json::from_slice(&req_body)
+                .map_err(|err| anyhow!("Invalid cleanup dry-run json, {err}"))?
+        };
+        let candidates: Vec<crate::knowledge::CleanupCandidateInput> = body
+            .get("candidates")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|err| anyhow!("Invalid cleanup candidates, {err}"))?
+            .unwrap_or_default();
+        info!(
+            "AUDIT knowledge_cleanup_dry_run count={}",
+            candidates.len()
+        );
+        let plan = crate::knowledge::build_governed_cleanup_plan(&candidates);
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&plan)?)).boxed())?;
         Ok(res)
     }
 

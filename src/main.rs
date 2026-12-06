@@ -3,6 +3,7 @@ mod client;
 mod config;
 mod federation;
 mod function;
+mod knowledge;
 mod rag;
 mod render;
 mod repl;
@@ -58,7 +59,10 @@ async fn main() -> Result<()> {
         || cli.resources_reserve
         || cli.resources_resume
         || cli.list_capabilities
-        || cli.run_skill.is_some();
+        || cli.run_skill.is_some()
+        || cli.knowledge_query.is_some()
+        || cli.knowledge_curation
+        || cli.knowledge_cleanup_dry_run;
     setup_logger(working_mode.is_serve())?;
     let config = Arc::new(RwLock::new(Config::init(working_mode, info_flag).await?));
     if let Err(err) = run(config, cli, text).await {
@@ -210,6 +214,51 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
             })
             .await;
         println!("{}", serde_json::to_string_pretty(&rec)?);
+        return Ok(());
+    }
+    if let Some(q) = &cli.knowledge_query {
+        let (fed, identity) = {
+            let cfg = config.read();
+            (
+                cfg.federation_client()?,
+                crate::federation::FederationIdentity::from_config(
+                    cfg.federation_profile.as_deref(),
+                    cfg.federation_namespace.as_deref(),
+                ),
+            )
+        };
+        let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+        let res = kc
+            .retrieval_first_query(
+                q,
+                true,
+                cli.local_only,
+                &identity,
+                crate::federation::MemoryScope::Collective,
+            )
+            .await;
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
+    if cli.knowledge_curation {
+        let (fed, identity) = {
+            let cfg = config.read();
+            (
+                cfg.federation_client()?,
+                crate::federation::FederationIdentity::from_config(
+                    cfg.federation_profile.as_deref(),
+                    cfg.federation_namespace.as_deref(),
+                ),
+            )
+        };
+        let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+        let queue = kc.fetch_curation_queue(&identity).await;
+        println!("{}", serde_json::to_string_pretty(&queue)?);
+        return Ok(());
+    }
+    if cli.knowledge_cleanup_dry_run {
+        let plan = crate::knowledge::build_governed_cleanup_plan(&[]);
+        println!("{}", serde_json::to_string_pretty(&plan)?);
         return Ok(());
     }
     {

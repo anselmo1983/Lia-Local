@@ -60,6 +60,15 @@ pub struct Cli {
     /// Execute an authorized federated skill via CT112
     #[clap(long, value_name = "SKILL")]
     pub run_skill: Option<String>,
+    /// Run Retrieval-First federated knowledge query (CT112 -> CT113, fallback CT114)
+    #[clap(long, value_name = "QUERY")]
+    pub knowledge_query: Option<String>,
+    /// Inspect CT112 SystemOne curation review queue
+    #[clap(long)]
+    pub knowledge_curation: bool,
+    /// Generate governed knowledge cleanup plan in dry-run mode
+    #[clap(long)]
+    pub knowledge_cleanup_dry_run: bool,
     /// Rebuild the RAG to sync document changes
     #[clap(long)]
     pub rebuild_rag: bool,

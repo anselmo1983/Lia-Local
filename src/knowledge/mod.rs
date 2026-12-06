@@ -1,0 +1,726 @@
+use crate::federation::{FederationClient, FederationIdentity, MemoryScope, redact_secrets};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CurationVerdict {
+    Keep,
+    Watch,
+    Kill,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CleanupAction {
+    Deduplicate,
+    SemanticInvalidate,
+    Expire,
+    Archive,
+    Deindex,
+    CacheClean,
+    PhysicalDelete,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeEvidence {
+    pub title: String,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub content: String,
+    pub retrieved_at: String,
+    pub checksum_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetrievalFirstResult {
+    pub stage: String,
+    pub query: String,
+    pub reused_existing: bool,
+    pub research_triggered: bool,
+    pub authority: String,
+    pub status: String,
+    pub duration_ms: u64,
+    pub existing_hits: Vec<KnowledgeEvidence>,
+    pub research_evidence: Vec<KnowledgeEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_checksum: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CuratedCandidateInput {
+    pub title: String,
+    pub content: String,
+    pub sources: Vec<String>,
+    pub scope: MemoryScope,
+    pub local_only: bool,
+    #[serde(default)]
+    pub contradictory: bool,
+    #[serde(default)]
+    pub expired: bool,
+    #[serde(default)]
+    pub duplicate: bool,
+    #[serde(default)]
+    pub approved_for_promotion: bool,
+    #[serde(default)]
+    pub skill_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CurationDecision {
+    pub stage: String,
+    pub verdict: CurationVerdict,
+    pub eligible_for_promotion: bool,
+    pub promoted: bool,
+    pub physical_delete_authorized: bool,
+    pub checksum_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault_artifact_ref: Option<String>,
+    pub reasons: Vec<String>,
+    pub evaluated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanupCandidateInput {
+    pub id: String,
+    pub title: String,
+    pub action: CleanupAction,
+    pub verdict: CurationVerdict,
+    #[serde(default)]
+    pub shared_profiles: Vec<String>,
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
+    pub retention_policy_confirmed: bool,
+    #[serde(default)]
+    pub explicit_authorization: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanupPlanItem {
+    pub id: String,
+    pub title: String,
+    pub requested_action: CleanupAction,
+    pub approved_action: String,
+    pub blocked: bool,
+    pub justification: String,
+    pub impact: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanupPlan {
+    pub dry_run: bool,
+    pub total_candidates: usize,
+    pub eligible_count: usize,
+    pub blocked_count: usize,
+    pub items: Vec<CleanupPlanItem>,
+    pub generated_at: String,
+}
+
+pub struct KnowledgeLifecycleClient {
+    base_url: String,
+    http: Client,
+}
+
+impl KnowledgeLifecycleClient {
+    pub fn new(base_url: &str, timeout_ms: u64) -> Self {
+        let http = Client::builder()
+            .timeout(Duration::from_millis(timeout_ms))
+            .no_proxy()
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            http,
+        }
+    }
+
+    pub fn from_federation(fed: &FederationClient) -> Self {
+        Self::new(fed.base_url(), 8000)
+    }
+
+    fn apply_headers(
+        &self,
+        mut req: reqwest::RequestBuilder,
+        identity: &FederationIdentity,
+        scope: MemoryScope,
+    ) -> reqwest::RequestBuilder {
+        req = req
+            .header("X-LIA-Node-Id", &identity.node_id)
+            .header("X-LIA-Actor-Id", &identity.actor_id)
+            .header("X-LIA-Scope", scope.as_str());
+        if let Some(ref p) = identity.profile_id {
+            req = req.header("X-LIA-Profile-Id", p);
+        }
+        if let Some(ref ns) = identity.namespace {
+            req = req.header("X-LIA-Namespace", ns);
+        }
+        req
+    }
+
+    /// GATE 3: Retrieval-First — queries CT112/CT113 authorized memory first;
+    /// triggers CT114 research via CT112 only when existing knowledge is insufficient.
+    pub async fn retrieval_first_query(
+        &self,
+        query: &str,
+        allow_research: bool,
+        local_only: bool,
+        identity: &FederationIdentity,
+        scope: MemoryScope,
+    ) -> RetrievalFirstResult {
+        let start = Instant::now();
+        let now = chrono::Utc::now().to_rfc3339();
+        let query = query.trim();
+
+        if local_only || scope == MemoryScope::PrivateLocal {
+            return RetrievalFirstResult {
+                stage: "RETRIEVE".into(),
+                query: query.to_string(),
+                reused_existing: false,
+                research_triggered: false,
+                authority: "local-only".into(),
+                status: "blocked_local_only".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                existing_hits: vec![],
+                research_evidence: vec![],
+                candidate_checksum: None,
+            };
+        }
+
+        // Step 1: Retrieve existing authorized memory from CT112 -> CT113
+        let mem_url = format!("{}/agent/memory/search", self.base_url);
+        let mut mem_body = json!({
+            "query": query,
+            "limit": 5,
+            "scope": scope.as_str(),
+        });
+        if let Some(ref p) = identity.profile_id {
+            mem_body["profile_id"] = json!(p);
+        }
+        if let Some(ref ns) = identity.namespace {
+            mem_body["namespace"] = json!(ns);
+        }
+
+        let mut existing_hits = Vec::new();
+        let mem_resp = self
+            .apply_headers(self.http.post(&mem_url).json(&mem_body), identity, scope)
+            .send()
+            .await;
+
+        match mem_resp {
+            Ok(resp) if resp.status() == reqwest::StatusCode::FORBIDDEN || resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                return RetrievalFirstResult {
+                    stage: "RETRIEVE".into(),
+                    query: query.to_string(),
+                    reused_existing: false,
+                    research_triggered: false,
+                    authority: "CT112".into(),
+                    status: "access_denied".into(),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    existing_hits: vec![],
+                    research_evidence: vec![],
+                    candidate_checksum: None,
+                };
+            }
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(arr) = val["items"].as_array() {
+                        for item in arr.iter().take(5) {
+                            let content = item["fact"]
+                                .as_str()
+                                .or_else(|| item["text"].as_str())
+                                .or_else(|| item["content"].as_str())
+                                .unwrap_or("")
+                                .trim();
+                            if content.is_empty() {
+                                continue;
+                            }
+                            let title = item["subject"]
+                                .as_str()
+                                .or_else(|| item["source"].as_str())
+                                .unwrap_or("CT113 Memory")
+                                .to_string();
+                            let source = item["source"]
+                                .as_str()
+                                .unwrap_or("CT112:/agent/memory/search")
+                                .to_string();
+                            existing_hits.push(KnowledgeEvidence {
+                                title,
+                                source,
+                                url: None,
+                                content: content.to_string(),
+                                retrieved_at: now.clone(),
+                                checksum_sha256: sha256_hex(content),
+                            });
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                return RetrievalFirstResult {
+                    stage: "RETRIEVE".into(),
+                    query: query.to_string(),
+                    reused_existing: false,
+                    research_triggered: false,
+                    authority: "CT112".into(),
+                    status: "offline".into(),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    existing_hits: vec![],
+                    research_evidence: vec![],
+                    candidate_checksum: None,
+                };
+            }
+            _ => {}
+        }
+
+        // If sufficient existing knowledge was retrieved, reuse it without triggering CT114!
+        if !existing_hits.is_empty() {
+            return RetrievalFirstResult {
+                stage: "REUSE".into(),
+                query: query.to_string(),
+                reused_existing: true,
+                research_triggered: false,
+                authority: "CT112 -> CT113".into(),
+                status: "reused".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                existing_hits,
+                research_evidence: vec![],
+                candidate_checksum: None,
+            };
+        }
+
+        if !allow_research {
+            return RetrievalFirstResult {
+                stage: "RETRIEVE".into(),
+                query: query.to_string(),
+                reused_existing: false,
+                research_triggered: false,
+                authority: "CT112".into(),
+                status: "insufficient_no_research".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                existing_hits: vec![],
+                research_evidence: vec![],
+                candidate_checksum: None,
+            };
+        }
+
+        // Step 2: Existing knowledge insufficient -> delegate research to CT114 via CT112
+        let search_url = format!("{}/lia/web/search", self.base_url);
+        let search_resp = self
+            .apply_headers(
+                self.http.post(&search_url).json(&json!({
+                    "query": query,
+                    "max_results": 4,
+                    "provider": "tavily",
+                })),
+                identity,
+                scope,
+            )
+            .send()
+            .await;
+
+        let mut research_evidence = Vec::new();
+        let mut status = "researched";
+        match search_resp {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(arr) = val["results"].as_array() {
+                        let mut seen = HashSet::new();
+                        for item in arr.iter().take(4) {
+                            let content = item["snippet"]
+                                .as_str()
+                                .or_else(|| item["content"].as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let url = item["url"].as_str().map(|s| s.to_string());
+                            let title = item["title"]
+                                .as_str()
+                                .unwrap_or("Research Evidence")
+                                .to_string();
+                            let checksum = sha256_hex(&format!(
+                                "{}|{}",
+                                url.as_deref().unwrap_or(""),
+                                content
+                            ));
+                            if !content.is_empty() && seen.insert(checksum.clone()) {
+                                research_evidence.push(KnowledgeEvidence {
+                                    title,
+                                    source: "CT112 -> CT114".into(),
+                                    url,
+                                    content: content.to_string(),
+                                    retrieved_at: now.clone(),
+                                    checksum_sha256: checksum,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            Err(_) => status = "offline",
+            _ => status = "research_error",
+        }
+
+        let candidate_checksum = if research_evidence.is_empty() {
+            None
+        } else {
+            let joined = research_evidence
+                .iter()
+                .map(|e| e.checksum_sha256.as_str())
+                .collect::<Vec<_>>()
+                .join("|");
+            Some(sha256_hex(&joined))
+        };
+
+        RetrievalFirstResult {
+            stage: "RESEARCH".into(),
+            query: query.to_string(),
+            reused_existing: false,
+            research_triggered: true,
+            authority: "CT112 -> CT114".into(),
+            status: status.into(),
+            duration_ms: start.elapsed().as_millis() as u64,
+            existing_hits,
+            research_evidence,
+            candidate_checksum,
+        }
+    }
+
+    pub async fn fetch_curation_queue(&self, identity: &FederationIdentity) -> Value {
+        let url = format!("{}/v1/skills/review", self.base_url);
+        match self
+            .apply_headers(self.http.get(&url), identity, MemoryScope::Collective)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let body = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+                json!({
+                    "online": true,
+                    "authority": "CT112:/v1/skills/review",
+                    "queue": body,
+                })
+            }
+            Ok(resp) => json!({
+                "online": true,
+                "authority": "CT112:/v1/skills/review",
+                "http_status": resp.status().as_u16(),
+                "queue": [],
+            }),
+            Err(err) => json!({
+                "online": false,
+                "authority": "CT112:/v1/skills/review",
+                "error": err.to_string(),
+                "queue": [],
+            }),
+        }
+    }
+
+    /// GATE 4 & 5: Evaluate CuratedCandidate (KEEP / WATCH / KILL) and promote ONLY when approved + KEEP.
+    pub async fn evaluate_and_optionally_promote(
+        &self,
+        input: &CuratedCandidateInput,
+        identity: &FederationIdentity,
+    ) -> CurationDecision {
+        let mut decision = evaluate_candidate(input);
+        if decision.eligible_for_promotion && input.approved_for_promotion {
+            if let Some(ref skill_id) = input.skill_id {
+                let url = format!("{}/v1/skills/{}/promote-vault", self.base_url, skill_id);
+                if let Ok(resp) = self
+                    .apply_headers(
+                        self.http.post(&url).json(&json!({
+                            "checksum_sha256": decision.checksum_sha256,
+                            "vault_artifact_ref": decision.vault_artifact_ref,
+                        })),
+                        identity,
+                        input.scope,
+                    )
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        decision.promoted = true;
+                        decision.stage = "STORE".into();
+                    }
+                }
+            }
+        }
+        decision
+    }
+}
+
+/// Deterministic SystemOne curation rubric: KEEP / WATCH / KILL.
+/// KILL never authorizes automatic physical deletion.
+pub fn evaluate_candidate(input: &CuratedCandidateInput) -> CurationDecision {
+    let evaluated_at = chrono::Utc::now().to_rfc3339();
+    let sanitized = redact_secrets(input.content.trim());
+    let checksum_sha256 = sha256_hex(&format!("{}|{}", input.title.trim(), sanitized));
+    let mut reasons = Vec::new();
+
+    if input.local_only || input.scope == MemoryScope::PrivateLocal {
+        reasons.push("LOCAL_ONLY_PRIVACY: private content is ineligible for federation".into());
+        return CurationDecision {
+            stage: "CURATE".into(),
+            verdict: CurationVerdict::Kill,
+            eligible_for_promotion: false,
+            promoted: false,
+            physical_delete_authorized: false,
+            checksum_sha256,
+            vault_artifact_ref: None,
+            reasons,
+            evaluated_at,
+        };
+    }
+
+    if input.duplicate || input.expired || sanitized.is_empty() {
+        if input.duplicate {
+            reasons.push("Duplicate content detected via checksum/fingerprint".into());
+        }
+        if input.expired {
+            reasons.push("Temporal validity expired; candidate marked KILL (dry-run review only)".into());
+        }
+        if sanitized.is_empty() {
+            reasons.push("Empty content".into());
+        }
+        return CurationDecision {
+            stage: "CURATE".into(),
+            verdict: CurationVerdict::Kill,
+            eligible_for_promotion: false,
+            promoted: false,
+            physical_delete_authorized: false,
+            checksum_sha256,
+            vault_artifact_ref: None,
+            reasons,
+            evaluated_at,
+        };
+    }
+
+    if input.contradictory || input.sources.is_empty() {
+        if input.contradictory {
+            reasons.push("Contradictory evidence detected; requires human/SystemOne revalidation".into());
+        }
+        if input.sources.is_empty() {
+            reasons.push("Missing provenance/sources; held in WATCH".into());
+        }
+        return CurationDecision {
+            stage: "CURATE".into(),
+            verdict: CurationVerdict::Watch,
+            eligible_for_promotion: false,
+            promoted: false,
+            physical_delete_authorized: false,
+            checksum_sha256,
+            vault_artifact_ref: None,
+            reasons,
+            evaluated_at,
+        };
+    }
+
+    reasons.push("Verified provenance, non-duplicate, valid scope -> KEEP".into());
+    let vault_ref = format!("ct202:vault:sha256:{}", &checksum_sha256[..16]);
+    CurationDecision {
+        stage: "CURATE".into(),
+        verdict: CurationVerdict::Keep,
+        eligible_for_promotion: true,
+        promoted: false,
+        physical_delete_authorized: false,
+        checksum_sha256,
+        vault_artifact_ref: Some(vault_ref),
+        reasons,
+        evaluated_at,
+    }
+}
+
+/// GATE 7: Governed Knowledge Cleanup (always dry-run by default).
+/// Never treats KILL as automatic physical deletion; protects shared/referenced artifacts.
+pub fn build_governed_cleanup_plan(candidates: &[CleanupCandidateInput]) -> CleanupPlan {
+    let mut items = Vec::with_capacity(candidates.len());
+    let mut eligible_count = 0usize;
+    let mut blocked_count = 0usize;
+
+    for c in candidates {
+        let is_shared = c.shared_profiles.len() > 1;
+        let is_physical = c.action == CleanupAction::PhysicalDelete;
+
+        let (blocked, approved_action, justification, impact) = if c.protected {
+            (
+                true,
+                "BLOCKED_PROTECTED".to_string(),
+                "Artifact is marked protected; cleanup blocked".to_string(),
+                "No changes (protected artifact preserved)".to_string(),
+            )
+        } else if is_shared && matches!(c.action, CleanupAction::PhysicalDelete | CleanupAction::Deindex) {
+            (
+                true,
+                "BLOCKED_SHARED_REFERENCE".to_string(),
+                format!(
+                    "Referenced by multiple profiles ({}); cannot delete or deindex shared artifact",
+                    c.shared_profiles.join(", ")
+                ),
+                "Shared cross-profile references preserved".to_string(),
+            )
+        } else if is_physical && (!c.retention_policy_confirmed || !c.explicit_authorization) {
+            (
+                true,
+                "BLOCKED_KILL_NOT_PHYSICAL_DELETE".to_string(),
+                "KILL verdict never authorizes automatic physical deletion; requires confirmed retention policy + explicit authorization".to_string(),
+                "Recommended safe downgrade: ARCHIVE or DEINDEX in dry-run".to_string(),
+            )
+        } else {
+            (
+                false,
+                format!("DRY_RUN_{:?}", c.action).to_ascii_uppercase(),
+                if c.reason.trim().is_empty() {
+                    format!("Candidate eligible under verdict {:?}", c.verdict)
+                } else {
+                    c.reason.clone()
+                },
+                "Dry-run only: zero destructive mutations applied".to_string(),
+            )
+        };
+
+        if blocked {
+            blocked_count += 1;
+        } else {
+            eligible_count += 1;
+        }
+
+        items.push(CleanupPlanItem {
+            id: c.id.clone(),
+            title: c.title.clone(),
+            requested_action: c.action,
+            approved_action,
+            blocked,
+            justification,
+            impact,
+        });
+    }
+
+    CleanupPlan {
+        dry_run: true,
+        total_candidates: items.len(),
+        eligible_count,
+        blocked_count,
+        items,
+        generated_at: chrono::Utc::now().to_rfc3339(),
+    }
+}
+
+fn sha256_hex(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_curation_keep_watch_kill() {
+        let keep = evaluate_candidate(&CuratedCandidateInput {
+            title: "CT112 Architecture".into(),
+            content: "CT112 is the canonical SystemOne governance gateway.".into(),
+            sources: vec!["CT112:/health".into()],
+            scope: MemoryScope::Collective,
+            local_only: false,
+            contradictory: false,
+            expired: false,
+            duplicate: false,
+            approved_for_promotion: false,
+            skill_id: None,
+        });
+        assert_eq!(keep.verdict, CurationVerdict::Keep);
+        assert!(keep.eligible_for_promotion);
+        assert!(keep.vault_artifact_ref.is_some());
+        assert!(!keep.physical_delete_authorized);
+
+        let watch = evaluate_candidate(&CuratedCandidateInput {
+            title: "Contradictory Note".into(),
+            content: "Two conflicting claims.".into(),
+            sources: vec!["CT114".into()],
+            scope: MemoryScope::Collective,
+            local_only: false,
+            contradictory: true,
+            expired: false,
+            duplicate: false,
+            approved_for_promotion: false,
+            skill_id: None,
+        });
+        assert_eq!(watch.verdict, CurationVerdict::Watch);
+        assert!(!watch.eligible_for_promotion);
+
+        let kill_private = evaluate_candidate(&CuratedCandidateInput {
+            title: "Private Note".into(),
+            content: "Secret local note".into(),
+            sources: vec!["local".into()],
+            scope: MemoryScope::PrivateLocal,
+            local_only: true,
+            contradictory: false,
+            expired: false,
+            duplicate: false,
+            approved_for_promotion: true,
+            skill_id: None,
+        });
+        assert_eq!(kill_private.verdict, CurationVerdict::Kill);
+        assert!(!kill_private.eligible_for_promotion);
+        assert!(!kill_private.physical_delete_authorized);
+    }
+
+    #[test]
+    fn test_governed_cleanup_blocks_kill_physical_delete_and_shared_refs() {
+        let plan = build_governed_cleanup_plan(&[
+            CleanupCandidateInput {
+                id: "doc-1".into(),
+                title: "Expired cache".into(),
+                action: CleanupAction::PhysicalDelete,
+                verdict: CurationVerdict::Kill,
+                shared_profiles: vec!["engenharia".into()],
+                protected: false,
+                retention_policy_confirmed: false,
+                explicit_authorization: false,
+                reason: "expired".into(),
+            },
+            CleanupCandidateInput {
+                id: "doc-2".into(),
+                title: "Shared architecture doc".into(),
+                action: CleanupAction::Deindex,
+                verdict: CurationVerdict::Kill,
+                shared_profiles: vec!["engenharia".into(), "hermes".into()],
+                protected: false,
+                retention_policy_confirmed: true,
+                explicit_authorization: true,
+                reason: "duplicate".into(),
+            },
+            CleanupCandidateInput {
+                id: "doc-3".into(),
+                title: "Duplicate cache entry".into(),
+                action: CleanupAction::Deduplicate,
+                verdict: CurationVerdict::Kill,
+                shared_profiles: vec!["engenharia".into()],
+                protected: false,
+                retention_policy_confirmed: true,
+                explicit_authorization: true,
+                reason: "exact duplicate checksum".into(),
+            },
+        ]);
+        assert!(plan.dry_run);
+        assert_eq!(plan.total_candidates, 3);
+        assert_eq!(plan.blocked_count, 2);
+        assert_eq!(plan.eligible_count, 1);
+        assert!(plan.items[0].blocked);
+        assert!(plan.items[1].blocked);
+        assert!(!plan.items[2].blocked);
+    }
+}
