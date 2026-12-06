@@ -2509,7 +2509,30 @@
               <input type="checkbox" id="session_local_only" x-model="sessionLocalOnly" @change="if (selectSessionId) persistCurrentSession()" style="width: auto; margin: 0;">
               <span>Local-only session</span>
             </label>
-            <span class="control-hint" x-show="compressedCount > 0" x-text="compressedCount + ' compressed'" x-cloak></span>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span class="control-hint" x-show="compressedCount > 0" x-text="compressedCount + ' compressed'" x-cloak></span>
+              <button type="button" class="btn-secondary" x-show="federationStatus.pendingSpool > 0" @click="syncFederationSpool()" style="font-size: 10.5px; padding: 2px 6px;" x-cloak>
+                Sync (<span x-text="federationStatus.pendingSpool"></span>)
+              </button>
+              <button type="button" class="btn-secondary" x-show="selectSessionId" @click="deleteCurrentSession()" style="font-size: 10.5px; padding: 2px 6px;" title="Delete current session" x-cloak>
+                Delete
+              </button>
+            </div>
+          </div>
+
+          <div class="control-row">
+            <div class="control">
+              <label for="memory_scope">Memory Scope</label>
+              <select id="memory_scope" x-model="settings.scope" :disabled="sessionLocalOnly">
+                <option value="collective">Collective</option>
+                <option value="profile">Profile</option>
+                <option value="private-local">Private Local</option>
+              </select>
+            </div>
+            <div class="control">
+              <label for="profile_id">Profile ID</label>
+              <input type="text" id="profile_id" x-model.trim="settings.profileId" placeholder="Optional" :disabled="sessionLocalOnly">
+            </div>
           </div>
 
           <div class="control">
@@ -2671,6 +2694,7 @@
     const SESSIONS_API = API_BASE + "/sessions";
     const FEDERATION_STATUS_API = API_BASE + "/federation/status";
     const FEDERATION_CONTEXT_API = API_BASE + "/federation/context";
+    const FEDERATION_SYNC_API = API_BASE + "/federation/sync";
     const RESOURCES_API = API_BASE + "/resources";
 
     document.addEventListener("alpine:init", () => {
@@ -2693,6 +2717,8 @@
       let defaultSettings = {
         model: QUERY.model || "default",
         mode: QUERY.mode || "local",
+        scope: QUERY.scope || "collective",
+        profileId: QUERY.profile || "",
         rag: QUERY.rag || "",
         role: QUERY.role || "",
         prompt: "",
@@ -2844,8 +2870,12 @@
 
         toggleInspector() {
           this.inspectorOpen = !this.inspectorOpen;
-          if (this.inspectorOpen && window.innerWidth < 1100) {
-            this.sessionsRailOpen = false;
+          if (this.inspectorOpen) {
+            if (window.innerWidth < 1100) {
+              this.sessionsRailOpen = false;
+            }
+            this.loadResourceStatus();
+            this.loadFederationStatus();
           }
         },
 
@@ -3251,6 +3281,50 @@
           }
         },
 
+        async syncFederationSpool() {
+          try {
+            const res = await fetch(FEDERATION_SYNC_API, {
+              method: "POST",
+              headers: getSessionHeaders(),
+            });
+            if (!res.ok) {
+              toast(`Sync failed (HTTP ${res.status})`);
+              return;
+            }
+            const data = await res.json();
+            this.federationStatus.online = !!data.online;
+            this.federationStatus.pendingSpool = data.remaining_spool || 0;
+            toast(`Synced ${data.drained || 0} item(s); ${data.remaining_spool || 0} remaining`);
+          } catch {
+            toast("Sync unavailable (offline)");
+          }
+        },
+
+        async deleteCurrentSession() {
+          if (!this.selectSessionId) return;
+          if (!window.confirm(`Delete session "${this.selectSessionId}" permanently?`)) return;
+          try {
+            const res = await fetch(`${SESSIONS_API}/${encodeURIComponent(this.selectSessionId)}`, {
+              method: "DELETE",
+              headers: {
+                ...getSessionHeaders(),
+                "x-lia-confirm-delete": "true",
+              },
+            });
+            if (!res.ok) {
+              toast(`Delete failed (HTTP ${res.status})`);
+              return;
+            }
+            toast(`Session "${this.selectSessionId}" deleted`);
+            this.selectSessionId = null;
+            this.sessionTitle = "";
+            this.handleNewChat();
+            await this.loadSessions();
+          } catch {
+            toast("Failed to delete session");
+          }
+        },
+
         generateSessionName() {
           const now = new Date();
           const pad = n => String(n).padStart(2, "0");
@@ -3449,7 +3523,7 @@
             if (this.settings.rag && rawQuery) {
               ragContext = await this.searchRag(this.settings.rag, rawQuery);
             }
-            if (!this.sessionLocalOnly && ["memory", "research", "systemone", "hybrid"].includes(this.settings.mode) && rawQuery) {
+            if (!this.sessionLocalOnly && this.settings.scope !== "private-local" && ["memory", "research", "systemone", "hybrid"].includes(this.settings.mode) && rawQuery) {
               try {
                 const historyChars = body.messages.reduce((acc, m) => acc + (typeof m.content === "string" ? m.content.length : 0), 0);
                 const fedRes = await fetch(FEDERATION_CONTEXT_API, {
@@ -3458,6 +3532,8 @@
                   signal: this.askAbortController.signal,
                   body: JSON.stringify({
                     mode: this.settings.mode,
+                    scope: this.settings.scope || "collective",
+                    profile_id: this.settings.profileId || undefined,
                     query: rawQuery,
                     model: this.settings.model,
                     local_only: this.sessionLocalOnly,
@@ -3468,9 +3544,11 @@
                 if (fedRes.ok) {
                   const fedData = await fedRes.json();
                   const st = fedData?.status?.state;
-                  this.federationStatus.online = st === "online" || st === "decision_denied";
+                  this.federationStatus.online = st === "online" || st === "decision_denied" || st === "access_denied";
                   if (st === "decision_denied") {
                     toast("DECISION_DENIED (CT112 local_only): auxiliary context only");
+                  } else if (st === "access_denied") {
+                    toast("ACCESS_DENIED: unauthorized profile for requested scope");
                   }
                   if (fedData?.context) {
                     fedContext = fedData.context;
