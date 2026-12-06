@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# LIA Local AI — Automatic Web UI Lifecycle Launcher
-# Preserves 100% upstream AIChat CLI/REPL compatibility while providing
-# idempotent server lifecycle management and Omarchy-native Web App launch.
+# LIA Local AI — Hardened Automatic Web UI Lifecycle Launcher (F3.1)
+# Preserves 100% of the productive ~/.local/bin/lia-local-ai contract and
+# upstream AIChat CLI/REPL passthrough while adding idempotent Web UI lifecycle.
 
 set -Eeuo pipefail
 umask 077
@@ -9,21 +9,106 @@ umask 077
 DEFAULT_SERVE_ADDR="${LIA_SERVE_ADDR:-127.0.0.1:18080}"
 STARTUP_TIMEOUT_MS="${LIA_STARTUP_TIMEOUT_MS:-15000}"
 POLL_INTERVAL_SEC="0.1"
-AICHAT_BIN="${LIA_AICHAT_BIN:-}"
+_SRC_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_SRC_DIR" == "${BASH_SOURCE[0]}" ]] && _SRC_DIR="."
+LAUNCHER_DIR="$(cd -- "$_SRC_DIR" && pwd)"
 
-if [[ -z "$AICHAT_BIN" ]]; then
-  if [[ -x /usr/bin/aichat ]]; then
-    AICHAT_BIN="/usr/bin/aichat"
-  elif command -v aichat >/dev/null 2>&1; then
-    AICHAT_BIN="$(command -v aichat)"
-  else
-    printf 'lia-local-ai: aichat binary not found (set LIA_AICHAT_BIN or install aichat).\n' >&2
-    exit 127
+# Mandatory Contract: resolve ONLY lia-local-ai-core. NEVER silently fall back to system aichat.
+resolve_core_binary() {
+  local candidate=""
+  if [[ -n "${LIA_CORE_BIN:-}" ]]; then
+    candidate="$LIA_CORE_BIN"
+    if [[ ! -x "$candidate" ]]; then
+      printf 'lia-local-ai: LIA_CORE_BIN is not executable: %s\n' "$candidate" >&2
+      printf 'lia-local-ai: refusing silent fallback to system aichat.\n' >&2
+      exit 127
+    fi
+    printf '%s\n' "$candidate"
+    return 0
   fi
+
+  for candidate in "${LAUNCHER_DIR}/lia-local-ai-core" "${HOME}/.local/bin/lia-local-ai-core"; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  printf 'lia-local-ai: lia-local-ai-core not found (checked %s/lia-local-ai-core and %s/.local/bin/lia-local-ai-core).\n' \
+    "$LAUNCHER_DIR" "$HOME" >&2
+  printf 'lia-local-ai: refusing silent fallback to system aichat. Install a LIA release bundle via install-lia-local-ai.sh.\n' >&2
+  exit 127
+}
+
+AICHAT_BIN="$(resolve_core_binary)"
+
+print_lia_version() {
+  local meta_file="${AICHAT_BIN}.release.env"
+  local lia_ver="dev"
+  local upstream_ver=""
+  local git_commit="unknown"
+
+  if [[ -r "$meta_file" ]]; then
+    local k v
+    while IFS='=' read -r k v; do
+      case "$k" in
+        LIA_VERSION) lia_ver="$v" ;;
+        UPSTREAM_VERSION) upstream_ver="$v" ;;
+        GIT_COMMIT) git_commit="$v" ;;
+      esac
+    done < "$meta_file"
+  fi
+
+  local core_ver_out=""
+  core_ver_out="$("$AICHAT_BIN" --version 2>/dev/null | head -n 1 || true)"
+  if [[ -z "$upstream_ver" ]]; then
+    upstream_ver="${core_ver_out:-unknown}"
+  fi
+
+  printf 'lia-local-ai %s (upstream %s, commit %s, core: %s)\n' \
+    "$lia_ver" "$upstream_ver" "$git_commit" "$AICHAT_BIN"
+}
+
+# Handle unambiguous distribution identity check before gateway/runtime guards.
+if (( $# == 1 )) && [[ "$1" == "--version" || "$1" == "-V" ]]; then
+  print_lia_version
+  exit 0
 fi
 
-# Apply productive LIA Local AI environment defaults (without printing or leaking secrets).
+# Gate 1: Preserve the exact productive contract from ~/.local/bin/lia-local-ai.
+# Never prints secrets, never duplicates credentials, fails fast on contract drift.
 setup_lia_environment() {
+  if [[ "${LIA_SKIP_ENV_GUARDS:-0}" != "1" ]]; then
+    local key_file="${LIA_API_KEY_FILE:-$HOME/.config/lia/llama-api-key}"
+    if [[ ! -f "$key_file" || ! -O "$key_file" ]]; then
+      printf 'lia-local-ai: missing or unowned gateway key file (%s).\n' "$key_file" >&2
+      exit 1
+    fi
+
+    local key_mode
+    key_mode="$(stat -Lc '%a' "$key_file")"
+    if (( (8#$key_mode & 077) != 0 )); then
+      printf 'lia-local-ai: insecure permissions (%s) on gateway key file (expected 600/400).\n' "$key_mode" >&2
+      exit 1
+    fi
+
+    if ! systemctl --user is-active --quiet lia-model-gateway.service; then
+      printf 'lia-local-ai: lia-model-gateway.service is not active.\n' >&2
+      exit 1
+    fi
+
+    if ! ip -4 route get 192.168.18.250 2>/dev/null | grep -q '^local '; then
+      printf 'lia-local-ai: local route check for 192.168.18.250 failed (refusing non-local gateway).\n' >&2
+      exit 1
+    fi
+
+    export LIA_API_KEY="$(<"$key_file")"
+    if [[ -z "$LIA_API_KEY" ]]; then
+      printf 'lia-local-ai: gateway key file is empty.\n' >&2
+      exit 1
+    fi
+  fi
+
   export AICHAT_CONFIG_DIR="${AICHAT_CONFIG_DIR:-$HOME/.config/lia-local-ai/aichat}"
   export AICHAT_CONFIG_FILE="${AICHAT_CONFIG_FILE:-$AICHAT_CONFIG_DIR/config.yaml}"
   export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost,192.168.18.250}"
@@ -34,19 +119,9 @@ setup_lia_environment() {
   unset AICHAT_MODEL AICHAT_PLATFORM
 
   export AICHAT_FUNCTION_CALLING="${AICHAT_FUNCTION_CALLING:-false}"
-
-  if [[ "${LIA_SKIP_ENV_GUARDS:-0}" != "1" ]]; then
-    if command -v systemctl >/dev/null 2>&1; then
-      if systemctl --user list-unit-files lia-model-gateway.service >/dev/null 2>&1; then
-        if ! systemctl --user is-active --quiet lia-model-gateway.service; then
-          printf 'lia-local-ai: warning: lia-model-gateway.service is not active.\n' >&2
-        fi
-      fi
-    fi
-  fi
 }
 
-# Validate bind address strictly (no shell metacharacters, paths, queries, or credentials).
+# Gate 2: Strict local loopback address validation (rejects non-loopback by default).
 # Outputs two lines: normalized_bind_addr and browser_host:port
 parse_and_validate_addr() {
   local raw="$1"
@@ -63,13 +138,24 @@ parse_and_validate_addr() {
     host="[${BASH_REMATCH[1]}]"
     port="${BASH_REMATCH[2]}"
   else
-    printf 'lia-local-ai: invalid listen address "%s" (expected host:port or :port).\n' "$raw" >&2
+    printf 'lia-local-ai: invalid listen address "%s" (expected local host:port or :port).\n' "$raw" >&2
     return 1
   fi
 
   if (( 10#$port < 1 || 10#$port > 65535 )); then
     printf 'lia-local-ai: invalid port %s (must be 1..65535).\n' "$port" >&2
     return 1
+  fi
+
+  if [[ "${LIA_ALLOW_NON_LOOPBACK:-0}" != "1" ]]; then
+    case "$host" in
+      127.0.0.1 | localhost | "[::1]")
+        ;;
+      *)
+        printf 'lia-local-ai: refusing non-loopback bind address "%s:%s" (set LIA_ALLOW_NON_LOOPBACK=1 to override).\n' "$host" "$port" >&2
+        return 1
+        ;;
+    esac
   fi
 
   local browser_host="$host"
@@ -80,7 +166,92 @@ parse_and_validate_addr() {
   printf '%s:%s\n%s:%s\n' "$host" "$port" "$browser_host" "$port"
 }
 
-# Verify server identity via read-only HTTP GETs (/playground + /v1/models).
+# Read immutable process start time (field 22 of /proc/<pid>/stat) to defeat PID reuse.
+proc_starttime() {
+  local pid="$1"
+  if [[ -r "/proc/${pid}/stat" ]]; then
+    local stat_line rest
+    stat_line="$(<"/proc/${pid}/stat")"
+    # Strip up to last ')' to safely handle spaces/parens in comm
+    rest="${stat_line##*) }"
+    # In rest, field 1 is state (stat field 3), so stat field 22 is field 20 of rest
+    awk '{ print $20 }' <<<"$rest"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+proc_uid() {
+  local pid="$1"
+  if [[ -r "/proc/${pid}/status" ]]; then
+    awk '/^Uid:/ { print $2; exit }' "/proc/${pid}/status"
+  else
+    id -u
+  fi
+}
+
+write_state_file() {
+  local state_file="$1"
+  local pid="$2"
+  local bind_addr="$3"
+  local st uid tmp_file
+  st="$(proc_starttime "$pid")"
+  uid="$(id -u)"
+  tmp_file="${state_file}.tmp.$$"
+  {
+    printf 'pid=%s\n' "$pid"
+    printf 'starttime=%s\n' "$st"
+    printf 'uid=%s\n' "$uid"
+    printf 'addr=%s\n' "$bind_addr"
+  } > "$tmp_file"
+  chmod 600 "$tmp_file" 2>/dev/null || true
+  mv -f "$tmp_file" "$state_file"
+}
+
+# Verify a PID matches stored starttime and current UID (defeats PID reuse & foreign kills).
+verify_pid_matches_state() {
+  local pid="$1"
+  local expected_starttime="$2"
+  local expected_uid="$3"
+
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+
+  local cur_uid cur_st
+  cur_uid="$(proc_uid "$pid")"
+  [[ "$cur_uid" == "$expected_uid" ]] || return 1
+
+  if [[ -n "$expected_starttime" && "$expected_starttime" != "unknown" ]]; then
+    cur_st="$(proc_starttime "$pid")"
+    [[ "$cur_st" == "$expected_starttime" ]] || return 1
+  fi
+  return 0
+}
+
+# Reap stale or reused state files cleanly without signaling foreign processes.
+inspect_and_prune_state_file() {
+  local state_file="$1"
+  [[ -f "$state_file" ]] || return 1
+
+  local s_pid="" s_st="" s_uid="" key val
+  while IFS='=' read -r key val; do
+    case "$key" in
+      pid) s_pid="$val" ;;
+      starttime) s_st="$val" ;;
+      uid) s_uid="$val" ;;
+    esac
+  done < "$state_file"
+
+  if verify_pid_matches_state "$s_pid" "$s_st" "${s_uid:-$(id -u)}"; then
+    printf '%s\n' "$s_pid"
+    return 0
+  fi
+
+  rm -f "$state_file"
+  return 1
+}
+
+# Verify server identity via read-only HTTP GETs (/playground + /v1/models JSON schema).
 # NEVER triggers model loading or inference.
 # Exit codes:
 #   0 = verified LIA Local AI / AIChat server
@@ -99,7 +270,6 @@ probe_server_identity() {
     if (( pg_rc == 7 )); then
       return 1
     elif (( pg_rc != 0 )); then
-      # Non-refusal error (e.g. non-HTTP service closing connection, reset, or timeout on occupied port)
       if check_tcp_open "$target_hostport"; then
         return 2
       fi
@@ -127,14 +297,14 @@ probe_server_identity() {
 
     models_code="${models_out##*$'\n'}"
     models_body="${models_out%$'\n'*}"
-    if [[ "$models_code" != "200" || "$models_body" != *'"data"'* ]]; then
+    if [[ "$models_code" != "200" || "$models_body" != *'"data"'* || "$models_body" != *'['* ]]; then
       return 2
     fi
 
     return 0
   elif command -v python3 >/dev/null 2>&1; then
     python3 - "$base_url" <<'PY'
-import json, sys, urllib.request, urllib.error, socket
+import json, sys, urllib.request, urllib.error
 
 base = sys.argv[1]
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -220,7 +390,6 @@ open_web_ui() {
   local url="$1"
   local no_browser="$2"
 
-  # Security: only ever open validated local http URLs.
   if [[ ! "$url" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}/playground$ ]]; then
     printf 'lia-local-ai: refused to open non-local or malformed URL: %s\n' "$url" >&2
     return 1
@@ -241,7 +410,7 @@ open_web_ui() {
 
   # 1. Omarchy native Web App (focus existing window or launch dedicated --app window)
   if [[ "$os_name" == "Linux" ]] && command -v omarchy-launch-or-focus-webapp >/dev/null 2>&1; then
-    if omarchy-launch-or-focus-webapp "LIA Local AI" "$url" >/dev/null 2>&1 & then
+    if omarchy-launch-or-focus-webapp "LIA Local AI" "$url" </dev/null >/dev/null 2>&1 & then
       disown "$!" 2>/dev/null || true
       printf 'LIA Local AI: opened via Omarchy Web App (%s)\n' "$url"
       return 0
@@ -250,7 +419,7 @@ open_web_ui() {
 
   # 2. Omarchy Web App launcher
   if [[ "$os_name" == "Linux" ]] && command -v omarchy-launch-webapp >/dev/null 2>&1; then
-    if omarchy-launch-webapp "$url" >/dev/null 2>&1 & then
+    if omarchy-launch-webapp "$url" </dev/null >/dev/null 2>&1 & then
       disown "$!" 2>/dev/null || true
       printf 'LIA Local AI: opened via omarchy-launch-webapp (%s)\n' "$url"
       return 0
@@ -259,7 +428,7 @@ open_web_ui() {
 
   # 3. Omarchy default browser
   if [[ "$os_name" == "Linux" ]] && command -v omarchy-launch-browser >/dev/null 2>&1; then
-    if omarchy-launch-browser "$url" >/dev/null 2>&1 & then
+    if omarchy-launch-browser "$url" </dev/null >/dev/null 2>&1 & then
       disown "$!" 2>/dev/null || true
       printf 'LIA Local AI: opened via omarchy-launch-browser (%s)\n' "$url"
       return 0
@@ -268,7 +437,7 @@ open_web_ui() {
 
   # 4. Standard Linux xdg-open
   if [[ "$os_name" == "Linux" ]] && command -v xdg-open >/dev/null 2>&1; then
-    if xdg-open "$url" >/dev/null 2>&1 & then
+    if xdg-open "$url" </dev/null >/dev/null 2>&1 & then
       disown "$!" 2>/dev/null || true
       printf 'LIA Local AI: opened via xdg-open (%s)\n' "$url"
       return 0
@@ -353,7 +522,6 @@ while (( i <= argc )); do
   case "$arg" in
     --serve)
       MODE="serve"
-      # Optional address value if next arg exists and does not start with '-'
       if (( i < argc )); then
         next_arg="${argv[i]}"
         if [[ "$next_arg" != -* ]]; then
@@ -397,7 +565,7 @@ if [[ "$MODE" == "cli" ]]; then
   exec "$AICHAT_BIN" "$@"
 fi
 
-# Validate and normalize listen address.
+# Validate and normalize listen address (strict loopback by default).
 RAW_ADDR="${SERVE_ADDR_ARG:-$DEFAULT_SERVE_ADDR}"
 ADDR_LINES="$(parse_and_validate_addr "$RAW_ADDR")"
 BIND_ADDR="$(printf '%s\n' "$ADDR_LINES" | sed -n '1p')"
@@ -410,28 +578,30 @@ chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
 
 SAFE_KEY="${BROWSER_HOSTPORT//[^a-zA-Z0-9._-]/_}"
 LOCK_FILE="${RUNTIME_DIR}/serve-${SAFE_KEY}.lock"
-PID_FILE="${RUNTIME_DIR}/serve-${SAFE_KEY}.pid"
+STATE_FILE="${RUNTIME_DIR}/serve-${SAFE_KEY}.state"
 LOG_FILE="${RUNTIME_DIR}/serve-${SAFE_KEY}.log"
 
 SERVER_PID=""
+SERVER_STARTTIME=""
+SERVER_UID="$(id -u)"
 OWNED_SERVER=0
 
 cleanup_owned_server() {
   local exit_code=$?
   if (( OWNED_SERVER == 1 )) && [[ -n "$SERVER_PID" ]]; then
-    if kill -0 "$SERVER_PID" 2>/dev/null; then
+    if verify_pid_matches_state "$SERVER_PID" "$SERVER_STARTTIME" "$SERVER_UID"; then
       kill -TERM "$SERVER_PID" 2>/dev/null || true
       local waited=0
-      while kill -0 "$SERVER_PID" 2>/dev/null && (( waited < 30 )); do
+      while verify_pid_matches_state "$SERVER_PID" "$SERVER_STARTTIME" "$SERVER_UID" && (( waited < 30 )); do
         sleep 0.1
         (( waited += 1 ))
       done
-      if kill -0 "$SERVER_PID" 2>/dev/null; then
+      if verify_pid_matches_state "$SERVER_PID" "$SERVER_STARTTIME" "$SERVER_UID"; then
         kill -KILL "$SERVER_PID" 2>/dev/null || true
       fi
       wait "$SERVER_PID" 2>/dev/null || true
     fi
-    rm -f "$PID_FILE"
+    rm -f "$STATE_FILE"
     OWNED_SERVER=0
   fi
   return "$exit_code"
@@ -443,14 +613,21 @@ if command -v flock >/dev/null 2>&1; then
   flock -x 9
 fi
 
+# Reap any stale/reused state file before probing.
+TRACKED_PID=""
+TRACKED_PID="$(inspect_and_prune_state_file "$STATE_FILE" 2>/dev/null || true)"
+
 PROBE_RC=0
 probe_server_identity "$BROWSER_HOSTPORT" || PROBE_RC=$?
 
 if (( PROBE_RC == 0 )); then
-  # Valid instance already running — reuse without restarting or spawning duplicate.
   flock -u 9 2>/dev/null || true
   exec 9>&-
-  printf 'LIA Local AI: reusing running server at %s\n' "$WEB_URL"
+  if [[ -n "$TRACKED_PID" ]]; then
+    printf 'LIA Local AI: reusing running server (PID %s) at %s\n' "$TRACKED_PID" "$WEB_URL"
+  else
+    printf 'LIA Local AI: reusing running server at %s\n' "$WEB_URL"
+  fi
   open_web_ui "$WEB_URL" "$NO_BROWSER"
   exit 0
 elif (( PROBE_RC == 2 )); then
@@ -461,17 +638,18 @@ elif (( PROBE_RC == 2 )); then
   exit 1
 fi
 
-# Port is free: start aichat --serve cleanly.
+# Port is free: start aichat --serve cleanly (explicitly closing lock FD 9 in child!).
 if [[ "$MODE" == "serve" ]]; then
   trap 'cleanup_owned_server' EXIT
   trap 'cleanup_owned_server; exit 130' INT
   trap 'cleanup_owned_server; exit 143' TERM
   trap 'cleanup_owned_server; exit 129' HUP
 
-  "$AICHAT_BIN" --serve "$BIND_ADDR" "${PASSTHROUGH_ARGS[@]}" &
+  "$AICHAT_BIN" --serve "$BIND_ADDR" "${PASSTHROUGH_ARGS[@]}" 9>&- &
   SERVER_PID=$!
+  SERVER_STARTTIME="$(proc_starttime "$SERVER_PID")"
   OWNED_SERVER=1
-  printf '%s\n' "$SERVER_PID" > "$PID_FILE"
+  write_state_file "$STATE_FILE" "$SERVER_PID" "$BIND_ADDR"
 
   if ! wait_for_server_ready "$SERVER_PID" "$BROWSER_HOSTPORT"; then
     cleanup_owned_server || true
@@ -486,27 +664,27 @@ if [[ "$MODE" == "serve" ]]; then
   printf 'LIA Local AI: server ready (PID %s) at %s\n' "$SERVER_PID" "$WEB_URL"
   open_web_ui "$WEB_URL" "$NO_BROWSER"
 
-  # Keep running in foreground until interrupted or child exits.
   wait "$SERVER_PID"
   WAIT_RC=$?
-  rm -f "$PID_FILE"
+  rm -f "$STATE_FILE"
   OWNED_SERVER=0
   exit "$WAIT_RC"
 else
-  # MODE == "web": launch detached server if not already running, wait until ready, open UI, return.
+  # MODE == "web": launch detached server (closing lock FD 9!), wait until ready, open UI, return.
   if command -v setsid >/dev/null 2>&1; then
-    setsid "$AICHAT_BIN" --serve "$BIND_ADDR" "${PASSTHROUGH_ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
+    setsid "$AICHAT_BIN" --serve "$BIND_ADDR" "${PASSTHROUGH_ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 9>&- &
   else
-    nohup "$AICHAT_BIN" --serve "$BIND_ADDR" "${PASSTHROUGH_ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
+    nohup "$AICHAT_BIN" --serve "$BIND_ADDR" "${PASSTHROUGH_ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 9>&- &
   fi
   SERVER_PID=$!
-  printf '%s\n' "$SERVER_PID" > "$PID_FILE"
+  SERVER_STARTTIME="$(proc_starttime "$SERVER_PID")"
+  write_state_file "$STATE_FILE" "$SERVER_PID" "$BIND_ADDR"
 
   if ! wait_for_server_ready "$SERVER_PID" "$BROWSER_HOSTPORT"; then
-    if kill -0 "$SERVER_PID" 2>/dev/null; then
+    if verify_pid_matches_state "$SERVER_PID" "$SERVER_STARTTIME" "$SERVER_UID"; then
       kill -TERM "$SERVER_PID" 2>/dev/null || true
     fi
-    rm -f "$PID_FILE"
+    rm -f "$STATE_FILE"
     flock -u 9 2>/dev/null || true
     exec 9>&-
     exit 1
