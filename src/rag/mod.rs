@@ -539,13 +539,11 @@ impl Rag {
                     let model =
                         Model::retrieve_model(&self.config.read(), model_id, ModelType::Reranker)?;
                     let client = init_client(&self.config, Some(model))?;
-                    let ids: IndexSet<DocumentId> = [
-                        vector_search_ids.clone(),
-                        keyword_search_ids.clone(),
-                    ]
-                    .concat()
-                    .into_iter()
-                    .collect();
+                    let ids: IndexSet<DocumentId> =
+                        [vector_search_ids.clone(), keyword_search_ids.clone()]
+                            .concat()
+                            .into_iter()
+                            .collect();
                     let mut documents = vec![];
                     let mut documents_ids = vec![];
                     for id in ids {

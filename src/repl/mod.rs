@@ -466,7 +466,10 @@ pub async fn run_repl_command(
                         .iter()
                         .map(|m| m.as_str())
                         .collect();
-                    println!("Current cognitive mode: {current}\nAvailable: {}", all.join(", "));
+                    println!(
+                        "Current cognitive mode: {current}\nAvailable: {}",
+                        all.join(", ")
+                    );
                 }
             },
             ".agent" => match split_first_arg(args) {

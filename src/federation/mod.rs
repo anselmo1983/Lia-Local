@@ -143,20 +143,8 @@ pub fn should_fetch_federated_context(mode: CognitiveMode, query: &str) -> bool 
     }
     let lower = trimmed.to_ascii_lowercase();
     let trivial = [
-        "oi",
-        "olá",
-        "ola",
-        "hi",
-        "hello",
-        "ok",
-        "obrigado",
-        "valeu",
-        "thanks",
-        "sim",
-        "não",
-        "nao",
-        "yes",
-        "no",
+        "oi", "olá", "ola", "hi", "hello", "ok", "obrigado", "valeu", "thanks", "sim", "não",
+        "nao", "yes", "no",
     ];
     if trivial.contains(&lower.as_str()) {
         return false;
@@ -415,9 +403,7 @@ impl FederationClient {
             }
         } else if let Err(ref err) = mem_res {
             if graph_res.is_err() {
-                return Err(anyhow::anyhow!(
-                    "CT112 memory & graph search failed: {err}"
-                ));
+                return Err(anyhow::anyhow!("CT112 memory & graph search failed: {err}"));
             }
         }
 
@@ -586,8 +572,8 @@ impl FederationClient {
                 item.attempts = item.attempts.saturating_add(1);
                 changed = true;
                 if item.attempts < MAX_INGEST_ATTEMPTS {
-                    let backoff_secs = (30i64.saturating_mul(1i64 << item.attempts.min(7)))
-                        .min(3600);
+                    let backoff_secs =
+                        (30i64.saturating_mul(1i64 << item.attempts.min(7))).min(3600);
                     item.next_retry_at = now.saturating_add(backoff_secs);
                     remaining.push(item);
                 }
@@ -805,12 +791,30 @@ mod tests {
 
     #[test]
     fn test_cognitive_mode_parse() {
-        assert_eq!(CognitiveMode::from_str("local").unwrap(), CognitiveMode::Local);
-        assert_eq!(CognitiveMode::from_str("local-rag").unwrap(), CognitiveMode::LocalRag);
-        assert_eq!(CognitiveMode::from_str("memory").unwrap(), CognitiveMode::Memory);
-        assert_eq!(CognitiveMode::from_str("research").unwrap(), CognitiveMode::Research);
-        assert_eq!(CognitiveMode::from_str("systemone").unwrap(), CognitiveMode::SystemOne);
-        assert_eq!(CognitiveMode::from_str("hybrid").unwrap(), CognitiveMode::Hybrid);
+        assert_eq!(
+            CognitiveMode::from_str("local").unwrap(),
+            CognitiveMode::Local
+        );
+        assert_eq!(
+            CognitiveMode::from_str("local-rag").unwrap(),
+            CognitiveMode::LocalRag
+        );
+        assert_eq!(
+            CognitiveMode::from_str("memory").unwrap(),
+            CognitiveMode::Memory
+        );
+        assert_eq!(
+            CognitiveMode::from_str("research").unwrap(),
+            CognitiveMode::Research
+        );
+        assert_eq!(
+            CognitiveMode::from_str("systemone").unwrap(),
+            CognitiveMode::SystemOne
+        );
+        assert_eq!(
+            CognitiveMode::from_str("hybrid").unwrap(),
+            CognitiveMode::Hybrid
+        );
         assert!(CognitiveMode::from_str("invalid").is_err());
     }
 
@@ -847,7 +851,8 @@ mod tests {
 
     #[test]
     fn test_secret_redaction() {
-        let s = "Use Bearer abcdefghijkl123456 and sk-proj1234567890abcdef api_key=supersecretvalue";
+        let s =
+            "Use Bearer abcdefghijkl123456 and sk-proj1234567890abcdef api_key=supersecretvalue";
         let redacted = redact_secrets(s);
         assert!(!redacted.contains("abcdefghijkl123456"));
         assert!(!redacted.contains("sk-proj1234567890abcdef"));

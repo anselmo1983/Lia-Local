@@ -168,10 +168,9 @@ impl Server {
         let uri = req.uri().clone();
         let path = uri.path();
 
-        let is_protected_route =
-            path == "/v1/sessions"
-                || path.starts_with("/v1/sessions/")
-                || path.starts_with("/v1/federation/");
+        let is_protected_route = path == "/v1/sessions"
+            || path.starts_with("/v1/sessions/")
+            || path.starts_with("/v1/federation/");
 
         if method == Method::OPTIONS {
             let mut res = Response::default();
@@ -263,7 +262,10 @@ impl Server {
         &self,
         headers: &http::HeaderMap,
     ) -> std::result::Result<(), (StatusCode, &'static str)> {
-        if let Some(origin) = headers.get(http::header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if let Some(origin) = headers
+            .get(http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+        {
             if !is_allowed_origin(origin) {
                 return Err((StatusCode::FORBIDDEN, "Forbidden origin"));
             }
@@ -279,15 +281,16 @@ impl Server {
             });
         match provided {
             Some(tok) if constant_time_eq(tok.as_bytes(), self.session_token.as_bytes()) => Ok(()),
-            _ => Err((StatusCode::UNAUTHORIZED, "Unauthorized: valid session token required")),
+            _ => Err((
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized: valid session token required",
+            )),
         }
     }
 
     fn playground_page(&self) -> Result<AppResponse> {
-        let html = String::from_utf8_lossy(PLAYGROUND_HTML).replace(
-            "__LIA_SESSION_TOKEN__",
-            &self.session_token,
-        );
+        let html = String::from_utf8_lossy(PLAYGROUND_HTML)
+            .replace("__LIA_SESSION_TOKEN__", &self.session_token);
         let mut res = Response::builder()
             .header("Content-Type", "text/html; charset=utf-8")
             .body(Full::new(Bytes::from(html)).boxed())?;
@@ -457,10 +460,7 @@ impl Server {
             .filter(|s| !s.is_empty())
             .or(if_match);
 
-        let raw_messages = body["messages"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let raw_messages = body["messages"].as_array().cloned().unwrap_or_default();
         let messages = parse_messages(raw_messages)?;
         let model_id = body["model"].as_str().map(|s| s.to_string());
         let temperature = body["temperature"].as_f64();
@@ -495,7 +495,14 @@ impl Server {
         } else {
             Session::new(&self.config, &name)
         };
-        session.update_from_api(model_id, temperature, top_p, role_name, local_only, messages);
+        session.update_from_api(
+            model_id,
+            temperature,
+            top_p,
+            role_name,
+            local_only,
+            messages,
+        );
         session.save(&name, &path, false)?;
 
         let new_version = session_version(&path).unwrap_or_default();
