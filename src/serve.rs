@@ -935,7 +935,7 @@ impl Server {
         }
         let Some(_permit) = self
             .perf
-            .try_acquire_permit(crate::perf::ExecutionPath::BackgroundPath)
+            .try_acquire_permit(crate::perf::ExecutionPath::Background)
         else {
             bail!("BACKPRESSURE_LIMIT: background sync concurrency limit reached");
         };
@@ -1105,7 +1105,7 @@ impl Server {
         }
         let Some(_permit) = self
             .perf
-            .try_acquire_permit(crate::perf::ExecutionPath::FederatedPath)
+            .try_acquire_permit(crate::perf::ExecutionPath::Federated)
         else {
             bail!("BACKPRESSURE_LIMIT: federated discovery concurrency limit reached");
         };

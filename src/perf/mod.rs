@@ -31,19 +31,19 @@ pub const CACHE_TTL_RESOURCES_STATUS_SECS: u64 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionPath {
-    FastPath,
-    CognitivePath,
-    FederatedPath,
-    BackgroundPath,
+    Fast,
+    Cognitive,
+    Federated,
+    Background,
 }
 
 impl ExecutionPath {
     pub fn as_header_value(&self) -> &'static str {
         match self {
-            ExecutionPath::FastPath => "FAST_PATH",
-            ExecutionPath::CognitivePath => "COGNITIVE_PATH",
-            ExecutionPath::FederatedPath => "FEDERATED_PATH",
-            ExecutionPath::BackgroundPath => "BACKGROUND_PATH",
+            ExecutionPath::Fast => "FAST_PATH",
+            ExecutionPath::Cognitive => "COGNITIVE_PATH",
+            ExecutionPath::Federated => "FEDERATED_PATH",
+            ExecutionPath::Background => "BACKGROUND_PATH",
         }
     }
 
@@ -62,19 +62,19 @@ impl ExecutionPath {
             || path == "/arena.html"
             || path.starts_with("/v1/performance/")
         {
-            ExecutionPath::FastPath
+            ExecutionPath::Fast
         } else if path == "/v1/rags/search" || path == "/v1/federation/context" {
-            ExecutionPath::CognitivePath
+            ExecutionPath::Cognitive
         } else if path.starts_with("/v1/capabilities/")
             || path == "/v1/knowledge/query"
             || path == "/v1/knowledge/curation"
             || path == "/v1/federation/status"
             || path.starts_with("/v1/resources/")
         {
-            ExecutionPath::FederatedPath
+            ExecutionPath::Federated
         } else {
             // /v1/sessions*, /v1/federation/{memorize,revoke,sync}, /v1/knowledge/{curate,cleanup/dry-run}
-            ExecutionPath::BackgroundPath
+            ExecutionPath::Background
         }
     }
 }
@@ -233,16 +233,16 @@ impl PerformanceGovernor {
     /// Record a request entering the specified execution path.
     pub fn record_path(&self, path: ExecutionPath) {
         match path {
-            ExecutionPath::FastPath => {
+            ExecutionPath::Fast => {
                 self.fast_path_requests.fetch_add(1, Ordering::Relaxed);
             }
-            ExecutionPath::CognitivePath => {
+            ExecutionPath::Cognitive => {
                 self.cognitive_path_requests.fetch_add(1, Ordering::Relaxed);
             }
-            ExecutionPath::FederatedPath => {
+            ExecutionPath::Federated => {
                 self.federated_path_requests.fetch_add(1, Ordering::Relaxed);
             }
-            ExecutionPath::BackgroundPath => {
+            ExecutionPath::Background => {
                 self.background_path_requests
                     .fetch_add(1, Ordering::Relaxed);
             }
@@ -261,10 +261,10 @@ impl PerformanceGovernor {
     /// Returns `None` under saturation (backpressure) so local inference is never starved.
     pub fn try_acquire_permit(&self, path: ExecutionPath) -> Option<OwnedSemaphorePermit> {
         let sem = match path {
-            ExecutionPath::FastPath => return None,
-            ExecutionPath::CognitivePath => self.cognitive_sem.clone(),
-            ExecutionPath::FederatedPath => self.federated_sem.clone(),
-            ExecutionPath::BackgroundPath => self.background_sem.clone(),
+            ExecutionPath::Fast => return None,
+            ExecutionPath::Cognitive => self.cognitive_sem.clone(),
+            ExecutionPath::Federated => self.federated_sem.clone(),
+            ExecutionPath::Background => self.background_sem.clone(),
         };
         match sem.try_acquire_owned() {
             Ok(permit) => Some(permit),
@@ -413,27 +413,27 @@ mod tests {
     fn test_execution_path_classification() {
         assert_eq!(
             ExecutionPath::classify_route("/v1/chat/completions"),
-            ExecutionPath::FastPath
+            ExecutionPath::Fast
         );
         assert_eq!(
             ExecutionPath::classify_route("/v1/models"),
-            ExecutionPath::FastPath
+            ExecutionPath::Fast
         );
         assert_eq!(
             ExecutionPath::classify_route("/v1/federation/context"),
-            ExecutionPath::CognitivePath
+            ExecutionPath::Cognitive
         );
         assert_eq!(
             ExecutionPath::classify_route("/v1/capabilities/discover"),
-            ExecutionPath::FederatedPath
+            ExecutionPath::Federated
         );
         assert_eq!(
             ExecutionPath::classify_route("/v1/knowledge/query"),
-            ExecutionPath::FederatedPath
+            ExecutionPath::Federated
         );
         assert_eq!(
             ExecutionPath::classify_route("/v1/federation/sync"),
-            ExecutionPath::BackgroundPath
+            ExecutionPath::Background
         );
     }
 
@@ -466,12 +466,12 @@ mod tests {
     #[test]
     fn test_backpressure_bounded_concurrency() {
         let gov = PerformanceGovernor::with_limits(1, 1, 1, 3, Duration::from_secs(30));
-        let p1 = gov.try_acquire_permit(ExecutionPath::FederatedPath);
+        let p1 = gov.try_acquire_permit(ExecutionPath::Federated);
         assert!(p1.is_some());
-        let p2 = gov.try_acquire_permit(ExecutionPath::FederatedPath);
+        let p2 = gov.try_acquire_permit(ExecutionPath::Federated);
         assert!(p2.is_none());
         drop(p1);
-        let p3 = gov.try_acquire_permit(ExecutionPath::FederatedPath);
+        let p3 = gov.try_acquire_permit(ExecutionPath::Federated);
         assert!(p3.is_some());
     }
 
