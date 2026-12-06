@@ -1858,6 +1858,62 @@
       }
     }
 
+    .connection-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      font-size: 0.8125rem;
+      color: var(--fg-secondary);
+    }
+
+    .connection-banner.is-unavailable {
+      background: var(--danger-soft);
+      color: var(--fg-primary);
+      border-bottom-color: var(--border-default);
+    }
+
+    .connection-banner-text {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .connection-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 9999px;
+      flex-shrink: 0;
+      background: var(--fg-muted);
+    }
+
+    .connection-banner.is-unavailable .connection-dot {
+      background: var(--danger);
+    }
+
+    .connection-retry-btn {
+      flex-shrink: 0;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-default);
+      background: var(--bg-surface);
+      color: var(--fg-primary);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+    }
+
+    .connection-retry-btn:hover {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *,
       *::before,
@@ -2120,6 +2176,21 @@
           </button>
         </div>
       </header>
+
+      <!-- Connection Lifecycle Banner (discreet, zero splash screen) -->
+      <div class="connection-banner" :class="{ 'is-unavailable': serverState === 'unavailable' }"
+        x-cloak x-show="serverState !== 'ready'" role="status" aria-live="polite">
+        <div class="connection-banner-text">
+          <span class="connection-dot" aria-hidden="true"></span>
+          <span x-show="serverState === 'connecting'">Connecting to local LIA server…</span>
+          <span x-show="serverState === 'unavailable'"
+            x-text="'Local server unavailable' + (serverError ? ' — ' + serverError : '')"></span>
+        </div>
+        <button type="button" class="connection-retry-btn" x-show="serverState === 'unavailable'"
+          @click="retryServerConnection()">
+          Retry connection
+        </button>
+      </div>
 
       <!-- Truthful Performance Observatory (Zero-Polling) -->
       <section id="perf-observatory" class="perf-panel" x-cloak x-show="showPerfPanel && !focusMode"
@@ -2483,6 +2554,8 @@
         modelQuery: "",
         focusMode: false,
         showPerfPanel: false,
+        serverState: "connecting",
+        serverError: "",
         perf: {
           state: "Idle",
           ttftMs: null,
@@ -2503,6 +2576,40 @@
           });
         },
 
+        async loadServerCatalog() {
+          this.serverState = "connecting";
+          this.serverError = "";
+          let modelsOk = false;
+          await Promise.all([
+            fetchJSON(MODELS_API).then(models => {
+              this.models = models.filter(v => !v.type || v.type === "chat");
+              modelsOk = true;
+            }).catch(err => {
+              this.serverError = err?.message || "Could not reach /v1/models";
+              console.error("Failed to load models", err);
+            }),
+            fetchJSON(RAGS_API).then(rags => {
+              this.rags = ["", ...rags];
+            }).catch(() => { }),
+            fetchJSON(ROLES_API).then(roles => {
+              this.roles = [{ name: "", prompt: "" }, ...roles.filter(v => !!v.prompt)];
+            }).catch(() => { }),
+          ]);
+          this.serverState = modelsOk ? "ready" : "unavailable";
+        },
+
+        async retryServerConnection() {
+          await this.loadServerCatalog();
+          if (this.serverState === "ready") {
+            if (this.models.find(model => model.id === this.settings.model)) {
+              this.handleModelChange();
+            } else {
+              this.settings.model = "default";
+            }
+            toast("Reconnected to local server");
+          }
+        },
+
         async init() {
           if (window.matchMedia) {
             const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -2514,20 +2621,7 @@
             });
           }
 
-          await Promise.all([
-            fetchJSON(MODELS_API).then(models => {
-              this.models = models.filter(v => !v.type || v.type === "chat");
-            }).catch(err => {
-              toast("No model available");
-              console.error("Failed to load models", err);
-            }),
-            fetchJSON(RAGS_API).then(rags => {
-              this.rags.push(...rags);
-            }).catch(() => { }),
-            fetchJSON(ROLES_API).then(roles => {
-              this.roles.push(...roles.filter(v => !!v.prompt));
-            }).catch(() => { }),
-          ]);
+          await this.loadServerCatalog();
           this.$refs.input.addEventListener("paste", (e) => this.handlePaste(e));
           this.$watch("input", () => this.autosizeInput(this.$refs.input));
           this.$watch("settings", () => this.updateUrl());
