@@ -1,836 +1,2426 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="data:;base64,iVBORw0KGgo=">
-  <title>AIChat LLM Playground</title>
+  <title>LIA Local AI · Playground</title>
   <link rel="stylesheet" href="//unpkg.com/katex@0.16.11/dist/katex.min.css">
-  <link rel="stylesheet" href="//unpkg.com/github-markdown-css@5.8.1/github-markdown.css">
-  <link rel="stylesheet" href="//unpkg.com/@highlightjs/cdn-assets@11.10.0/styles/github-dark.min.css"
-    media="screen and (prefers-color-scheme: dark)">
-  <link rel="stylesheet" href="//unpkg.com/@highlightjs/cdn-assets@11.10.0/styles/github.min.css"
-    media="screen and (prefers-color-scheme: light)">
+  <link id="hljs-light" rel="stylesheet"
+    href="//unpkg.com/@highlightjs/cdn-assets@11.10.0/styles/github.min.css">
+  <link id="hljs-dark" rel="stylesheet"
+    href="//unpkg.com/@highlightjs/cdn-assets@11.10.0/styles/github-dark.min.css" disabled>
+  <script>
+    (function () {
+      const stored = localStorage.getItem("aichat-theme");
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const theme = stored === "dark" || stored === "light" ? stored : (prefersDark ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+      const lightLink = document.getElementById("hljs-light");
+      const darkLink = document.getElementById("hljs-dark");
+      if (lightLink && darkLink) {
+        lightLink.disabled = theme === "dark";
+        darkLink.disabled = theme !== "dark";
+      }
+    })();
+  </script>
   <script src="//unpkg.com/@highlightjs/cdn-assets@11.10.0/highlight.min.js" defer></script>
   <script src="//unpkg.com/marked@15.0.3/lib/marked.umd.js" defer></script>
   <script src="//unpkg.com/katex@0.16.11/dist/katex.min.js" defer></script>
   <script src="//unpkg.com/@sigodenjs/marked-katex-extension@1.0.0/lib/index.umd.js" defer></script>
   <script src="//unpkg.com/alpinejs@3.14.6/dist/cdn.min.js" defer></script>
   <style>
-    :root {
-      --fg-primary: #1652f1;
-      --fg-default: black;
-      --bg-primary: white;
-      --bg-default: #f9f9f9;
-      --bg-toast: rgba(0, 0, 0, 0.7);
-      --bg-cover: rgba(0, 0, 0, 0.5);
-      --bg-hover: #f0f0f0;
-      --border-color: #c3c3c3;
-      --shadow-color: rgba(0, 0, 0, 0.1);
+    :root,
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg-canvas: #f4f3ef;
+      --bg-surface: #ffffff;
+      --bg-elevated: #faf9f6;
+      --bg-hover: #eae8e0;
+      --bg-active: #dfdcd2;
+      --bg-code: #f1f0ea;
+      --border-subtle: #e5e3da;
+      --border-default: #d2cfc4;
+      --border-strong: #b3afa2;
+      --fg-primary: #17171a;
+      --fg-secondary: #4e4f57;
+      --fg-muted: #666770;
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --accent-soft: rgba(29, 78, 216, 0.09);
+      --accent-fg: #ffffff;
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.10);
+      --success: #15803d;
+      --warning: #b45309;
+      --backdrop: rgba(24, 24, 27, 0.36);
+      --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.05);
+      --shadow-md: 0 6px 20px rgba(24, 24, 27, 0.08), 0 1px 3px rgba(24, 24, 27, 0.05);
+      --shadow-lg: 0 16px 40px rgba(24, 24, 27, 0.14), 0 2px 8px rgba(24, 24, 27, 0.06);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-pill: 9999px;
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Inter", "Noto Sans", sans-serif;
+      --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+      --header-height: 52px;
+      --sidebar-width: 300px;
+      --stream-max-width: 780px;
+      --transition-fast: 120ms cubic-bezier(0.2, 0, 0, 1);
+      --transition-base: 180ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --bg-canvas: #0d0e11;
+      --bg-surface: #13151a;
+      --bg-elevated: #1a1d24;
+      --bg-hover: #232732;
+      --bg-active: #2b303d;
+      --bg-code: #171a21;
+      --border-subtle: #232730;
+      --border-default: #303542;
+      --border-strong: #454c5e;
+      --fg-primary: #f2f3f5;
+      --fg-secondary: #a4aab8;
+      --fg-muted: #808798;
+      --accent: #5b8dff;
+      --accent-hover: #759fff;
+      --accent-soft: rgba(91, 141, 255, 0.14);
+      --accent-fg: #ffffff;
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --success: #4ade80;
+      --warning: #fbbf24;
+      --backdrop: rgba(0, 0, 0, 0.62);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
+      --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.58);
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
     }
 
     [x-cloak] {
       display: none !important;
     }
 
-    html {
-      font-family: Noto Sans, SF Pro SC, SF Pro Text, SF Pro Icons, PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif
+    ::selection {
+      background-color: var(--accent-soft);
+      color: var(--fg-primary);
     }
 
-    body,
-    div {
-      padding: 0;
-      margin: 0;
-      box-sizing: border-box;
-    }
-
-    textarea,
-    input,
-    select,
-    option {
-      color: var(--fg-default);
-      background-color: var(--bg-primary);
-    }
-
+    html,
     body {
-      font-family: Arial, sans-serif;
-      font-size: 1rem;
-      display: flex;
-      height: 100vh;
-      color: var(--fg-default);
-      background-color: var(--bg-default);
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      font-size: 16px;
+      color: var(--fg-primary);
+      background-color: var(--bg-surface);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
 
-    .container {
-      width: 100%;
-      padding: 1.25rem;
-      box-sizing: border-box;
+    /* Custom subtle scrollbars */
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-default) transparent;
+    }
+
+    *::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    *::-webkit-scrollbar-thumb {
+      background-color: var(--border-default);
+      border-radius: var(--radius-pill);
+    }
+
+    *::-webkit-scrollbar-thumb:hover {
+      background-color: var(--border-strong);
+    }
+
+    /* Accessible focus rings */
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    input,
+    textarea,
+    select,
+    button {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    input,
+    textarea {
+      caret-color: var(--accent);
+    }
+
+    a {
+      color: var(--accent);
+      text-underline-offset: 3px;
+    }
+
+    /* App Shell */
+    .app-shell {
       display: flex;
+      width: 100%;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+      background-color: var(--bg-surface);
+    }
+
+    /* Sidebar Inspector */
+    .sidebar-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background-color: var(--backdrop);
+      z-index: 40;
+      animation: fade-in var(--transition-fast) forwards;
     }
 
     .sidebar {
-      width: 360px;
+      width: var(--sidebar-width);
       flex-shrink: 0;
-      margin-right: 1.25rem;
-      background-color: var(--bg-primary);
-      box-shadow: 0 0 0.3rem var(--shadow-color);
-      border-radius: 0.3rem;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background-color: var(--bg-canvas);
+      border-right: 1px solid var(--border-subtle);
+      transition: width var(--transition-base), opacity var(--transition-fast);
+      overflow: hidden;
+      z-index: 50;
+    }
+
+    .sidebar.collapsed {
+      width: 0;
+      border-right-color: transparent;
+    }
+
+    .sidebar-inner {
+      width: var(--sidebar-width);
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
     }
 
     .sidebar-header {
+      height: var(--header-height);
+      flex-shrink: 0;
       display: flex;
       align-items: center;
-      padding: 1.25rem;
+      justify-content: space-between;
+      padding: 0 14px 0 16px;
+      border-bottom: 1px solid var(--border-subtle);
     }
 
-    .sidebar-header .title {
-      font-size: 1.25rem;
-      font-weight: bold;
-    }
-
-    .sidebar-header .subtitle {
-      font-size: 0.8rem;
-      padding-top: 0.3rem;
-    }
-
-    .sidebar-right {
+    .brand {
       display: flex;
-      flex-direction: row;
-      margin-left: auto;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: var(--radius-sm);
+      background-color: var(--accent);
+      color: var(--accent-fg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand-mark svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .brand-title {
+      font-size: 0.9375rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--fg-primary);
+      white-space: nowrap;
+    }
+
+    .sidebar-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .session-lock-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      font-size: 0.75rem;
+      line-height: 1.45;
+      color: var(--fg-secondary);
+    }
+
+    .session-lock-note svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      margin-top: 1px;
+      color: var(--fg-muted);
+    }
+
+    .control {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .control-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .control label {
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--fg-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       gap: 6px;
     }
 
-    .sidebar-btn {
+    .control-hint {
+      font-family: var(--font-mono);
+      font-size: 0.6875rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-muted);
+    }
+
+    .control select,
+    .control input[type="number"],
+    .control textarea {
+      width: 100%;
+      font-size: 0.8125rem;
+      color: var(--fg-primary);
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-sm);
+      transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
+    }
+
+    .control select,
+    .control input[type="number"] {
+      height: 34px;
+      padding: 0 10px;
+    }
+
+    .control select {
+      appearance: none;
+      padding-right: 30px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236b6b73' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 9px center;
       cursor: pointer;
-      width: 1.2rem;
-      height: 1.2rem;
     }
 
-    .hide-sidebar-btn {
-      display: none;
+    .control input[type="number"] {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
     }
 
-    .settings {
-      padding: 1.25rem;
+    .control textarea {
+      min-height: 132px;
+      padding: 8px 10px;
+      line-height: 1.5;
+      resize: vertical;
     }
 
-    .settings label {
-      display: block;
-      margin-bottom: 0.3rem;
+    .control select:hover:not(:disabled),
+    .control input[type="number"]:hover:not(:disabled),
+    .control textarea:hover:not(:disabled) {
+      border-color: var(--border-strong);
     }
 
-    .settings select,
-    .settings input[type="number"] {
-      width: 100%;
-      padding: 0.5rem;
-      margin-bottom: 0.625rem;
-      border: 1px solid var(--border-color);
-      border-radius: 0.25rem;
-      box-sizing: border-box;
+    .control select:focus,
+    .control input[type="number"]:focus,
+    .control textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
     }
 
-    .settings textarea {
-      width: 100%;
-      height: 150px;
-      padding: 0.5rem;
-      border: 1px solid var(--border-color);
-      border-radius: 0.25rem;
-      box-sizing: border-box;
-      margin-bottom: 0.625rem;
+    .control select:disabled,
+    .control input[type="number"]:disabled,
+    .control textarea:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      background-color: var(--bg-elevated);
     }
 
-    .checkbox-group {
+    .control input::placeholder,
+    .control textarea::placeholder {
+      color: var(--fg-muted);
+    }
+
+    .sidebar-divider {
+      height: 1px;
+      background-color: var(--border-subtle);
+      margin: 2px 0;
+    }
+
+    .sidebar-footer {
+      flex-shrink: 0;
+      padding: 12px 16px;
+      border-top: 1px solid var(--border-subtle);
       display: flex;
       align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.75rem;
+      color: var(--fg-muted);
     }
 
-    .checkbox-group input[type="checkbox"] {
-      margin-left: auto;
+    .vision-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background-color: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.6875rem;
+      font-weight: 500;
     }
 
+    .vision-pill svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    /* Main Panel */
     .main-panel {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
       display: flex;
       flex-direction: column;
-      width: calc(100vw - 360px - 2.5rem);
-      background-color: var(--bg-primary);
-      box-shadow: 0 0 0.3rem var(--shadow-color);
-      border-radius: 0.3rem;
+      position: relative;
+      background-color: var(--bg-surface);
     }
 
+    /* Top Header */
     .chat-header {
+      height: var(--header-height);
+      flex-shrink: 0;
       display: flex;
-      flex-direction: row;
-      padding: 1.25rem;
-      border-bottom: 1px solid var(--border-color);
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 14px;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      z-index: 20;
     }
 
-    .chat-header select {
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      min-width: 32px;
+      padding: 0 7px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background-color: transparent;
+      color: var(--fg-secondary);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+    }
+
+    .icon-btn:hover:not(:disabled) {
+      background-color: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+
+    .icon-btn:active:not(:disabled) {
+      background-color: var(--bg-active);
+    }
+
+    .icon-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .icon-btn svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn-labeled {
+      padding: 0 10px;
+      border-color: var(--border-subtle);
+      background-color: var(--bg-elevated);
+    }
+
+    .icon-btn-labeled:hover:not(:disabled) {
+      border-color: var(--border-default);
+      background-color: var(--bg-hover);
+    }
+
+    .count-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: var(--radius-pill);
+      background-color: var(--accent-soft);
+      color: var(--accent);
+      font-family: var(--font-mono);
+      font-size: 0.6875rem;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .icon-btn.is-active {
+      background-color: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .model-picker-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      max-width: 340px;
+      min-width: 0;
+      flex: 0 1 300px;
+    }
+
+    .model-picker-btn {
       width: 100%;
-      outline: none;
-      font-size: 1.25rem;
-      border: none;
+      height: 32px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--fg-primary);
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      min-width: 0;
+      text-align: left;
+      transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
     }
 
-    .show-sidebar-btn {
-      display: none;
-      width: 1.5rem;
-      height: 1.5rem;
+    .model-picker-btn:hover {
+      border-color: var(--border-strong);
+      background-color: var(--bg-hover);
     }
 
-    .chat-header .toolbar {
-      margin-left: auto;
+    .model-picker-btn[aria-expanded="true"] {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
     }
 
-    .chat-body {
+    .model-picker-label {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .model-picker-btn svg {
+      width: 14px;
+      height: 14px;
+      color: var(--fg-muted);
+      flex-shrink: 0;
+    }
+
+    .model-popover {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      width: min(380px, calc(100vw - 28px));
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-lg);
+      z-index: 60;
       display: flex;
       flex-direction: column;
-      padding: 0.5rem;
-      flex-grow: 1;
-      overflow-x: hidden;
+      overflow: hidden;
+    }
+
+    .model-popover-search {
+      padding: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .model-search-input {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      font-size: 0.8125rem;
+      color: var(--fg-primary);
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-sm);
+    }
+
+    .model-search-input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .model-popover-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.72rem;
+      color: var(--fg-muted);
+    }
+
+    .model-listbox {
+      max-height: 300px;
       overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .model-option {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 10px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--fg-primary);
+      text-align: left;
+      cursor: pointer;
+      transition: background-color var(--transition-fast), border-color var(--transition-fast);
+    }
+
+    .model-option:hover {
+      background-color: var(--bg-hover);
+    }
+
+    .model-option.selected {
+      background-color: var(--accent-soft);
+      border-color: var(--accent);
+    }
+
+    .model-option-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .model-option-name {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--fg-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .model-option-id {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--fg-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .model-option-badges {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .model-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-elevated);
+      font-family: var(--font-mono);
+      font-size: 0.6875rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-secondary);
+    }
+
+    .model-chip.configured {
+      color: var(--success);
+      border-color: var(--border-subtle);
+    }
+
+    .model-chip.vision {
+      color: var(--accent);
+      background-color: var(--accent-soft);
+      border-color: transparent;
+    }
+
+    .model-empty {
+      padding: 20px 12px;
+      text-align: center;
+      font-size: 0.8125rem;
+      color: var(--fg-muted);
+    }
+
+    /* Performance Observatory Panel (Zero-Polling, Truthful Telemetry) */
+    .perf-panel {
+      flex-shrink: 0;
+      background-color: var(--bg-canvas);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 10px 16px;
+    }
+
+    .perf-panel-inner {
+      max-width: var(--stream-max-width);
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .perf-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .perf-cell {
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .perf-label {
+      font-size: 0.6875rem;
+      font-weight: 500;
+      color: var(--fg-muted);
+    }
+
+    .perf-value {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .perf-value.state-streaming { color: var(--accent); }
+    .perf-value.state-completed { color: var(--success); }
+    .perf-value.state-aborted { color: var(--warning); }
+    .perf-value.state-error { color: var(--danger); }
+
+    .perf-unavailable-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      font-size: 0.72rem;
+      color: var(--fg-muted);
+    }
+
+    .perf-unavailable-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .perf-unavailable-item strong {
+      font-weight: 500;
+      color: var(--fg-secondary);
+    }
+
+    /* Focus Mode */
+    .focus-bar {
+      position: absolute;
+      top: 10px;
+      right: 14px;
+      z-index: 30;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 6px 4px 10px;
+      border-radius: var(--radius-pill);
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-default);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .focus-bar-model {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--fg-secondary);
+      max-width: 220px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .focus-exit-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 9px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-pill);
+      background-color: var(--bg-surface);
+      color: var(--fg-primary);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color var(--transition-fast);
+    }
+
+    .focus-exit-btn:hover {
+      background-color: var(--bg-hover);
+    }
+
+    .nav-switch {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: var(--radius-sm);
+      background-color: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      gap: 2px;
+    }
+
+    .nav-tab {
+      display: inline-flex;
+      align-items: center;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 4px;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--fg-secondary);
+      text-decoration: none;
+      transition: background-color var(--transition-fast), color var(--transition-fast);
+    }
+
+    .nav-tab:hover {
+      color: var(--fg-primary);
+    }
+
+    .nav-tab.active {
+      background-color: var(--bg-surface);
+      color: var(--fg-primary);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .header-divider {
+      width: 1px;
+      height: 18px;
+      background-color: var(--border-subtle);
+      margin: 0 2px;
+    }
+
+    /* Conversation Stream */
+    .chat-body {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      scroll-behavior: auto;
+    }
+
+    .chat-stream {
+      max-width: var(--stream-max-width);
+      width: 100%;
+      margin: 0 auto;
+      padding: 24px 24px 36px;
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Empty State */
+    .empty-state {
+      margin: auto 0;
+      padding: 32px 0 48px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 20px;
+    }
+
+    .empty-state-head {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .empty-state h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--fg-primary);
+      text-wrap: balance;
+    }
+
+    .empty-state p {
+      margin: 0;
+      font-size: 0.9375rem;
+      line-height: 1.55;
+      color: var(--fg-secondary);
+      max-width: 54ch;
+    }
+
+    .starter-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .starter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 13px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-default);
+      background-color: var(--bg-elevated);
+      color: var(--fg-primary);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: border-color var(--transition-fast), background-color var(--transition-fast), transform var(--transition-fast);
+    }
+
+    .starter-chip:hover {
+      border-color: var(--border-strong);
+      background-color: var(--bg-hover);
+    }
+
+    .starter-chip:active {
+      transform: translateY(1px);
+    }
+
+    .starter-chip svg {
+      width: 14px;
+      height: 14px;
+      color: var(--fg-muted);
+      flex-shrink: 0;
+    }
+
+    .shortcut-hints {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      padding-top: 6px;
+      font-size: 0.75rem;
+      color: var(--fg-muted);
+    }
+
+    .shortcut-hint {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    kbd {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border-default);
+      background-color: var(--bg-canvas);
+      font-family: var(--font-mono);
+      font-size: 0.6875rem;
+      color: var(--fg-secondary);
+      line-height: 1.3;
+    }
+
+    /* Messages */
+    .messages-list {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
     }
 
     .chat-message {
+      position: relative;
       display: flex;
-      padding: 0.7rem;
-      margin-bottom: 0.7rem;
+      flex-direction: column;
+      gap: 6px;
     }
 
-    .chat-avatar svg {
-      width: 1.25rem;
-      height: 1.25rem;
-      border-radius: 50%;
+    .chat-message.is-user {
+      align-items: flex-end;
+    }
+
+    .chat-message.is-assistant {
+      align-items: flex-start;
+    }
+
+    .message-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--fg-muted);
+    }
+
+    .message-avatar {
+      width: 22px;
+      height: 22px;
+      border-radius: var(--radius-pill);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .message-avatar.assistant {
+      background-color: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .message-avatar svg {
+      width: 13px;
+      height: 13px;
     }
 
     .chat-message-content {
       position: relative;
-      display: flex;
-      flex-direction: column;
-      width: calc(100% - 1rem);
-      margin-top: -2px;
-      padding-left: 0.625rem;
-      flex-grow: 1;
+      max-width: 100%;
     }
 
-    .chat-message-content .error {
-      color: red;
-      background: none;
-      padding: 0;
+    .chat-message.is-user .chat-message-content {
+      max-width: min(85%, 640px);
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 11px 15px;
     }
 
-    .chat-message-content .message-text {
+    .chat-message.is-assistant .chat-message-content {
+      width: 100%;
+      padding-left: 30px;
+    }
+
+    .message-text {
       white-space: pre-wrap;
-      padding-top: 0.2rem;
+      word-break: break-word;
+      font-size: 0.9375rem;
+      line-height: 1.62;
+      color: var(--fg-primary);
     }
 
     .message-image-bar {
       display: flex;
-      flex-direction: row;
-      overflow-x: auto;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
     }
 
-    .message-image {
-      margin: 0.25rem;
+    .message-image-bar:first-child {
+      margin-top: 0;
     }
 
     .message-image img {
-      width: 10rem;
-      height: 10rem;
+      width: 136px;
+      height: 136px;
       object-fit: cover;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      display: block;
     }
 
-    .markdown-body {
+    /* Streaming / Loading Indicator */
+    .loading-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 0;
+      font-size: 0.8125rem;
+      color: var(--fg-muted);
+    }
+
+    .loading-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .loading-dots span {
+      width: 5px;
+      height: 5px;
+      border-radius: var(--radius-pill);
+      background-color: var(--accent);
+      animation: pulse-dot 1.1s ease-in-out infinite;
+    }
+
+    .loading-dots span:nth-child(2) {
+      animation-delay: 0.16s;
+    }
+
+    .loading-dots span:nth-child(3) {
+      animation-delay: 0.32s;
+    }
+
+    @keyframes pulse-dot {
+      0%, 80%, 100% {
+        opacity: 0.25;
+        transform: scale(0.85);
+      }
+      40% {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    /* Message Toolbox (hover + focus-within) */
+    .message-toolbox {
       display: flex;
-      width: 100%;
+      align-items: center;
+      gap: 2px;
+      margin-top: 4px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--transition-fast);
+    }
+
+    .chat-message.is-assistant .message-toolbox {
+      padding-left: 30px;
+    }
+
+    .chat-message:hover .message-toolbox,
+    .chat-message:focus-within .message-toolbox,
+    .chat-message.is-hovered .message-toolbox {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .msg-action-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
       padding: 0;
-      flex-direction: column;
-      background-color: var(--bg-primary);
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--fg-muted);
+      cursor: pointer;
+      transition: background-color var(--transition-fast), color var(--transition-fast);
     }
 
-    .markdown-body:first-child {
-      margin-top: 0;
-      padding-top: 0;
+    .msg-action-btn:hover {
+      background-color: var(--bg-hover);
+      color: var(--fg-primary);
     }
 
-    .markdown-body pre {
-      overflow-x: auto;
+    .msg-action-btn svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    /* Editorial Markdown Typography */
+    .markdown-body {
+      width: 100%;
+      max-width: 72ch;
+      font-size: 0.9375rem;
+      line-height: 1.62;
+      color: var(--fg-primary);
       word-wrap: break-word;
     }
 
+    .markdown-body > *:first-child {
+      margin-top: 0;
+    }
+
+    .markdown-body > *:last-child {
+      margin-bottom: 0;
+    }
+
+    .markdown-body p {
+      margin: 0 0 0.9em;
+    }
+
+    .markdown-body h1,
+    .markdown-body h2,
+    .markdown-body h3,
+    .markdown-body h4 {
+      margin: 1.4em 0 0.55em;
+      font-weight: 600;
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+      color: var(--fg-primary);
+    }
+
+    .markdown-body h1 { font-size: 1.375rem; }
+    .markdown-body h2 { font-size: 1.1875rem; padding-bottom: 0.3em; border-bottom: 1px solid var(--border-subtle); }
+    .markdown-body h3 { font-size: 1.0625rem; }
+    .markdown-body h4 { font-size: 0.9375rem; }
+
+    .markdown-body ul,
+    .markdown-body ol {
+      margin: 0 0 0.9em;
+      padding-left: 1.45em;
+    }
+
+    .markdown-body li {
+      margin: 0.25em 0;
+    }
+
+    .markdown-body li > p {
+      margin-bottom: 0.4em;
+    }
+
+    .markdown-body hr {
+      border: 0;
+      border-top: 1px solid var(--border-subtle);
+      margin: 1.4em 0;
+    }
+
+    .markdown-body blockquote {
+      margin: 0.9em 0;
+      padding: 0.7em 1em;
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      color: var(--fg-secondary);
+    }
+
+    .markdown-body blockquote > *:last-child {
+      margin-bottom: 0;
+    }
+
+    .markdown-body :not(pre) > code {
+      font-family: var(--font-mono);
+      font-size: 0.84em;
+      padding: 0.15em 0.38em;
+      border-radius: 4px;
+      background-color: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      color: var(--fg-primary);
+    }
+
+    .markdown-body table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1em 0;
+      font-size: 0.875rem;
+      display: block;
+      overflow-x: auto;
+    }
+
+    .markdown-body th,
+    .markdown-body td {
+      padding: 8px 12px;
+      border: 1px solid var(--border-subtle);
+      text-align: left;
+    }
+
+    .markdown-body th {
+      background-color: var(--bg-elevated);
+      font-weight: 600;
+      color: var(--fg-primary);
+    }
+
+    .markdown-body img {
+      max-width: 100%;
+      border-radius: var(--radius-sm);
+    }
+
+    .markdown-body .error {
+      margin: 0.75em 0 0;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background-color: var(--danger-soft);
+      border: 1px solid var(--danger);
+      color: var(--danger);
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-x: auto;
+    }
+
+    /* Code Blocks */
     .code-block {
       position: relative;
-      width: 100%;
+      margin: 1em 0;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-code);
+      overflow: hidden;
     }
 
-    .message-toolbox {
+    .code-block-header {
       display: flex;
-      position: absolute;
-      bottom: -1.4rem;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px 6px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      background-color: var(--bg-elevated);
     }
 
-    .copy-message-btn,
-    .regenerate-message-btn,
-    .tts-message-btn {
-      top: 0.7rem;
-      right: 0.7rem;
-      cursor: pointer;
-      font-size: 0.9rem;
-      padding-right: 4px;
-    }
-
-    .copy-message-btn svg,
-    .regenerate-message-btn svg,
-    .tts-message-btn svg {
-      width: 1rem;
-      height: 1rem;
+    .code-lang {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--fg-muted);
+      text-transform: lowercase;
     }
 
     .copy-code-btn {
-      position: absolute;
-      top: 0.7rem;
-      right: 0.7rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 8px;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--fg-secondary);
+      font-size: 0.72rem;
+      font-weight: 500;
       cursor: pointer;
-      font-size: 0.9rem;
+      transition: background-color var(--transition-fast), color var(--transition-fast);
+    }
+
+    .copy-code-btn:hover {
+      background-color: var(--bg-hover);
+      color: var(--fg-primary);
     }
 
     .copy-code-btn svg {
-      width: 1rem;
-      height: 1rem;
+      width: 13px;
+      height: 13px;
     }
 
+    .code-block pre {
+      margin: 0;
+      padding: 12px 14px;
+      overflow-x: auto;
+      background-color: transparent !important;
+    }
+
+    .code-block pre code {
+      font-family: var(--font-mono);
+      font-size: 0.825rem;
+      line-height: 1.55;
+      background: transparent !important;
+      padding: 0 !important;
+      border: none !important;
+    }
+
+    /* Thinking Block */
+    .markdown-body details.think {
+      margin: 0.6em 0 1em;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background-color: var(--bg-elevated);
+      overflow: hidden;
+    }
+
+    .markdown-body details.think summary {
+      padding: 8px 12px;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--fg-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .markdown-body details.think summary:hover {
+      color: var(--fg-primary);
+    }
+
+    .markdown-body details.think blockquote {
+      margin: 0;
+      border: none;
+      border-top: 1px solid var(--border-subtle);
+      border-radius: 0;
+      background-color: transparent;
+      font-size: 0.875rem;
+      color: var(--fg-secondary);
+    }
+
+    /* Scroll to Bottom Button */
     .scroll-to-bottom-btn {
       position: absolute;
-      text-align: center;
+      left: 50%;
+      transform: translateX(-50%);
+      bottom: 136px;
+      z-index: 15;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-default);
+      background-color: var(--bg-surface);
+      color: var(--fg-primary);
+      box-shadow: var(--shadow-md);
       cursor: pointer;
-      width: 1.5rem;
-      height: 1.5rem;
-      right: calc(50vw - 180px);
-      bottom: 140px;
-      border-radius: 0.75rem;
-      background-color: var(--bg-primary);
+      transition: background-color var(--transition-fast), transform var(--transition-fast);
+    }
+
+    .scroll-to-bottom-btn:hover {
+      background-color: var(--bg-hover);
+      transform: translateX(-50%) translateY(-1px);
     }
 
     .scroll-to-bottom-btn svg {
-      width: 1.5rem;
-      height: 1.5rem;
-      border-radius: 50%;
+      width: 16px;
+      height: 16px;
     }
 
+    /* Docked Bottom Composer */
     .input-panel {
-      position: relative;
-      border-top: 1px solid var(--border-color);
-    }
-
-    .input-panel-inner {
-      margin: 1rem;
-      padding: 0.5rem;
-      border: 1px solid var(--border-color);
-      border-radius: 1rem;
-    }
-
-    .input-panel-inner textarea {
+      flex-shrink: 0;
       width: 100%;
-      font-size: 1rem;
-      padding: 0.4rem;
-      box-sizing: border-box;
-      border: none;
-      outline: none;
-      resize: none;
-      max-height: 500px;
-      overflow-x: hidden;
-      overflow-y: auto;
+      background-color: var(--bg-surface);
+      padding: 8px 24px 16px;
     }
 
-    .input-toolbox {
-      position: absolute;
+    .composer-wrap {
+      max-width: var(--stream-max-width);
+      width: 100%;
+      margin: 0 auto;
       display: flex;
-      right: 1.875rem;
-      font-size: 1rem;
-      bottom: 1.875rem;
-      cursor: pointer;
+      flex-direction: column;
+      gap: 6px;
     }
 
-    .input-toolbox svg {
-      width: 1.875rem;
-      height: 1.875rem;
-      fill: var(--fg-default);
+    .composer-box {
+      display: flex;
+      flex-direction: column;
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-sm);
+      transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-fast);
     }
 
-    .image-btn {
-      position: relative;
-      display: inline-block;
-      margin-right: 0.5rem;
-    }
-
-    .image-btn input[type="file"] {
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      opacity: 0;
-      cursor: pointer;
+    .composer-box:focus-within {
+      background-color: var(--bg-surface);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
     }
 
     .input-image-bar {
       display: flex;
-      flex-direction: row;
-      width: 100%;
-      overflow-x: auto;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 12px 2px;
     }
 
     .input-image-item {
-      display: flex;
-      margin: 0.25rem;
-      width: 5rem;
       position: relative;
+      width: 64px;
+      height: 64px;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-canvas);
     }
 
     .input-image-item img {
-      width: 5rem;
-      height: 5rem;
+      width: 100%;
+      height: 100%;
       object-fit: cover;
+      display: block;
     }
 
     .image-remove-btn {
-      font-size: 1rem;
-      margin-left: -0.8rem;
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border: none;
+      border-radius: var(--radius-pill);
+      background-color: rgba(24, 24, 27, 0.78);
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color var(--transition-fast);
+    }
+
+    .image-remove-btn:hover {
+      background-color: var(--danger);
+    }
+
+    .image-remove-btn svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    .composer-box textarea {
+      width: 100%;
+      min-height: 44px;
+      max-height: 260px;
+      padding: 12px 14px 6px;
+      border: none;
+      outline: none;
+      resize: none;
+      background: transparent;
+      font-size: 0.9375rem;
+      line-height: 1.5;
+      color: var(--fg-primary);
+      overflow-y: auto;
+    }
+
+    .composer-box textarea::placeholder {
+      color: var(--fg-muted);
+    }
+
+    .composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px 8px 12px;
+    }
+
+    .composer-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .composer-hint {
+      font-size: 0.75rem;
+      color: var(--fg-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .image-upload-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 32px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--fg-secondary);
+      cursor: pointer;
+      overflow: hidden;
+      transition: background-color var(--transition-fast), color var(--transition-fast);
+    }
+
+    .image-upload-btn:hover {
+      background-color: var(--bg-hover);
+      color: var(--fg-primary);
+    }
+
+    .image-upload-btn input[type="file"] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
       cursor: pointer;
     }
 
-    .image-remove-btn {
-      width: 1rem;
-      height: 1rem;
+    .image-upload-btn svg {
+      width: 16px;
+      height: 16px;
+      pointer-events: none;
     }
 
-    .input-btn.disabled {
-      opacity: 0.3;
+    .send-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background-color: var(--accent);
+      color: var(--accent-fg);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color var(--transition-fast), opacity var(--transition-fast);
+    }
+
+    .send-btn:hover:not(:disabled) {
+      background-color: var(--accent-hover);
+    }
+
+    .send-btn:disabled {
+      opacity: 0.38;
+      cursor: not-allowed;
+    }
+
+    .send-btn.stop-btn {
+      background-color: var(--danger);
+      color: #ffffff;
+    }
+
+    .send-btn.stop-btn:hover {
+      opacity: 0.9;
+    }
+
+    .send-btn svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    /* Sessions Modal */
+    .modal {
+      position: fixed;
+      inset: 0;
+      background-color: var(--backdrop);
+      z-index: 1000;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 72px 16px 24px;
+      animation: fade-in var(--transition-fast) forwards;
+    }
+
+    .modal-content {
+      width: 100%;
+      max-width: 560px;
+      max-height: calc(100dvh - 112px);
+      display: flex;
+      flex-direction: column;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--fg-primary);
     }
 
     .session-list {
-      padding-top: 0.4rem;
-      max-height: 80vh;
-      font-size: 0.8rem;
+      flex: 1;
       overflow-y: auto;
-      overflow-x: hidden;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .session-empty {
+      padding: 36px 20px;
+      text-align: center;
+      font-size: 0.875rem;
+      line-height: 1.5;
+      color: var(--fg-muted);
     }
 
     .session-item {
-      padding: 5px;
-      border-bottom: 1px solid var(--border-color);
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--fg-primary);
+      font-size: 0.875rem;
+      text-align: left;
       cursor: pointer;
+      transition: background-color var(--transition-fast), border-color var(--transition-fast);
     }
 
     .session-item:hover {
       background-color: var(--bg-hover);
     }
 
+    .session-item.active {
+      background-color: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
     .session-title {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      min-width: 0;
+      flex: 1;
     }
 
-    .modal {
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      background-color: var(--bg-cover);
-      z-index: 1000;
-      display: flex;
-      align-items: flex-start;
-      justify-content: center;
-      padding-top: 50px;
-    }
-
-    .modal-content {
-      position: relative;
-      padding: 0.8rem;
-      border-radius: 8px;
-      max-width: 1000px;
-      width: calc(100% - 100px);
-      background-color: var(--bg-primary);
-      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
-    }
-
-    .modal-header {
-      display: flex;
-      flex-direction: row;
-      align-items: center;
-    }
-
-    .modal-header .title {
-      font-weight: 500;
-      font-size: 1.5rem;
-    }
-
-    .modal-header .close-btn {
-      margin-left: auto;
-      color: var(--fg-default);
-      background: none;
-      border: none;
-      font-size: 24px;
-      cursor: pointer;
-    }
-
-    .spinner {
-      width: 1.1rem;
-      height: 1.1rem;
-      margin-top: 3px;
-      border: 2px solid var(--fg-default);
-      border-bottom-color: transparent;
-      border-radius: 50%;
-      display: inline-block;
-      animation: spinner-rotation 1s linear infinite;
-    }
-
+    /* Toast */
     .toast {
       display: none;
       position: fixed;
-      bottom: 1rem;
-      left: 1rem;
-      text-align: center;
-      background-color: var(--bg-toast);
-      color: var(--bg-primary);
-      padding: 0.5rem;
-      border-radius: 0.3rem;
+      bottom: 20px;
+      right: 20px;
+      padding: 9px 14px;
+      border-radius: var(--radius-pill);
+      background-color: var(--fg-primary);
+      color: var(--bg-surface);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      box-shadow: var(--shadow-md);
       z-index: 9999;
+      pointer-events: none;
     }
 
-    @keyframes spinner-rotation {
-      0% {
-        transform: rotate(0deg);
-      }
-
-      100% {
-        transform: rotate(360deg);
-      }
+    @keyframes fade-in {
+      from { opacity: 0; }
+      to { opacity: 1; }
     }
 
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --fg-primary: #1652f1;
-        --fg-default: white;
-        --bg-primary: black;
-        --bg-default: #121212;
-        --bg-toast: rgba(255, 255, 255, 0.7);
-        --bg-cover: rgba(255, 255, 255, 0.5);
-        --bg-hover: #1f1f1f;
-        --border-color: #3c3c3c;
-        --shadow-color: rgba(255, 255, 255, 0.1);
-      }
-    }
-
-    @media screen and (max-width: 768px) {
-      body {
-        height: calc(100vh - 56px);
-        height: 100dvh;
-      }
-
-      .container {
-        padding: 3px;
+    /* Responsive (< 900px drawer) */
+    @media screen and (max-width: 900px) {
+      .sidebar-backdrop.open {
+        display: block;
       }
 
       .sidebar {
+        position: fixed;
+        inset: 0 auto 0 0;
+        width: min(300px, 86vw);
+        transform: translateX(-100%);
+        transition: transform var(--transition-base);
+        box-shadow: var(--shadow-lg);
+      }
+
+      .sidebar.open {
+        transform: translateX(0);
+      }
+
+      .sidebar.collapsed {
+        width: min(300px, 86vw);
+        border-right: 1px solid var(--border-subtle);
+      }
+
+      .sidebar-inner {
+        width: 100%;
+      }
+
+      .chat-stream {
+        padding: 18px 16px 28px;
+      }
+
+      .input-panel {
+        padding: 8px 16px 14px;
+      }
+
+      .btn-label-desktop {
         display: none;
-        width: 100%;
-        height: 100%;
-        margin-right: 0;
       }
 
-      .main-panel {
-        width: 100%;
+      .icon-btn-labeled {
+        padding: 0 7px;
       }
 
+      .composer-hint {
+        display: none;
+      }
+
+      .perf-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media screen and (max-width: 560px) {
       .chat-header {
-        padding: 0.6rem;
+        padding: 0 8px;
+        gap: 6px;
       }
 
-      .chat-header select {
-        font-size: 1rem;
+      .header-left,
+      .header-right {
+        gap: 4px;
       }
 
-      .chat-body {
-        padding: 0.6rem;
+      .icon-btn {
+        min-width: 28px;
+        height: 28px;
+        padding: 0 5px;
       }
 
-      .input-panel-inner {
-        margin: 0.5rem;
+      .model-picker-btn {
+        height: 28px;
+        padding: 0 8px;
       }
 
-      .scroll-to-bottom-btn {
-        right: 50%;
+      .header-divider,
+      .nav-switch {
+        display: none;
       }
 
-      .hide-sidebar-btn {
-        display: block;
+      .chat-message.is-assistant .chat-message-content,
+      .chat-message.is-assistant .message-toolbox {
+        padding-left: 0;
       }
+    }
 
-      .show-sidebar-btn {
-        display: block;
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
       }
     }
   </style>
 </head>
 
 <body>
-  <div class="container" x-data="app">
-    <div class="sidebar" x-ref="sidebar">
-      <div class="sidebar-header">
-        <div class="sidebar-left">
-          <div class="title">AIChat</div>
-          <div class="subtitle">All-in-one AI-Powered Chat</div>
-        </div>
-        <div class="sidebar-right">
-          <div class="sidebar-btn new-chat-btn" title="New Chat (Ctrl/Cmd+Shift+O)" @click="handleNewChat">
-            <svg fill="currentColor" viewBox="0 0 16 16">
-              <path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16" />
-              <path
-                d="M8 4a.5.5 0 0 1 .5.5v3h3a.5.5 0 0 1 0 1h-3v3a.5.5 0 0 1-1 0v-3h-3a.5.5 0 0 1 0-1h3v-3A.5.5 0 0 1 8 4" />
-            </svg>
-          </div>
-          <div class="sidebar-btn list-sessions-btn" title="List Sessions (Ctrl/Cmd+Shift+L)"
-            @click="showModal = 'list-sessions'">
-            <svg fill="currentColor" viewBox="0 0 16 16">
-              <path fill-rule="evenodd"
-                d="M2 2.5a.5.5 0 0 0-.5.5v1a.5.5 0 0 0 .5.5h1a.5.5 0 0 0 .5-.5V3a.5.5 0 0 0-.5-.5zM3 3H2v1h1z" />
-              <path
-                d="M5 3.5a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5M5.5 7a.5.5 0 0 0 0 1h9a.5.5 0 0 0 0-1zm0 4a.5.5 0 0 0 0 1h9a.5.5 0 0 0 0-1z" />
-              <path fill-rule="evenodd"
-                d="M1.5 7a.5.5 0 0 1 .5-.5h1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5H2a.5.5 0 0 1-.5-.5zM2 7h1v1H2zm0 3.5a.5.5 0 0 0-.5.5v1a.5.5 0 0 0 .5.5h1a.5.5 0 0 0 .5-.5v-1a.5.5 0 0 0-.5-.5zm1 .5H2v1h1z" />
-            </svg>
-          </div>
-          <div class="sidebar-btn hide-sidebar-btn" @click="handleHideSidebarBtnClick">
-            <svg fill="currentColor" viewBox="0 0 16 16">
-              <path
-                d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708" />
-            </svg>
-          </div>
-        </div>
-      </div>
-      <div class="settings">
-        <div class="control">
-          <label for="role">RAG</label>
-          <select id="role" x-model="settings.rag" :disabled="sessionMode">
-            <template x-for="rag in rags">
-              <option :value="rag" :selected="rag == settings.rag" x-text="rag"></option>
-            </template>
-          </select>
-        </div>
-
-        <div class="control">
-          <label for="role">Role</label>
-          <select id="role" x-model="settings.role" :disabled="sessionMode">
-            <template x-for="role in roles">
-              <option :value="role.name" :selected="role.name == settings.role" x-text="role.name"></option>
-            </template>
-          </select>
-        </div>
-
-        <div class="control">
-          <label for="prompt">System Prompt</label>
-          <textarea id="prompt" x-model="settings.prompt" :disabled="sessionMode"></textarea>
-        </div>
-
-        <div class="control">
-          <label for="max_output_tokens"
-            x-text="'Max Output Tokens' + (modelData.max_output_token ? ' [1, ' + modelData.max_output_token + ']' : '')">Max
-            Output Tokens</label>
-          <input type="number" id="max_output_tokens" x-model.number="settings.max_output_tokens">
-        </div>
-
-        <div class="control">
-          <label for="temperature">Temperature</label>
-          <input type="number" id="temperature" x-model.number="settings.temperature">
-        </div>
-
-        <div class="control">
-          <label for="top_p">Top P</label>
-          <input type="number" id="top_p" x-model.number="settings.top_p">
-        </div>
-
-      </div>
+  <div class="app-shell" x-data="app">
+    <!-- Mobile Sidebar Backdrop -->
+    <div class="sidebar-backdrop" :class="{ open: sidebarOpen && !focusMode }" @click="handleHideSidebarBtnClick"
+      aria-hidden="true">
     </div>
-    <div class="main-panel" x-ref="main-panel">
-      <div class="chat-header">
-        <select id="model" x-model="settings.model">
-          <template x-for="model in models" :key="model.id">
-            <option :value="model.id" :selected="model.id == settings.model" x-text="model.id"></option>
-          </template>
-        </select>
-        <div class="toolbar">
-          <div class="show-sidebar-btn" @click="handleShowSidebarBtnClick">
-            <svg fill="currentColor" viewBox="0 0 16 16">
-              <path
-                d="M3 9.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3m5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3m5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3" />
+
+    <!-- Collapsible Left Inspector Sidebar -->
+    <aside class="sidebar" :class="{ open: sidebarOpen && !focusMode, collapsed: !sidebarOpen || focusMode }"
+      x-ref="sidebar" aria-label="Model parameters and session settings">
+      <div class="sidebar-inner">
+        <div class="sidebar-header">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                stroke-linejoin="round">
+                <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z" />
+                <path d="M12 12 4 7.5M12 12l8-4.5M12 12v9" />
+              </svg>
+            </span>
+            <span class="brand-title">LIA Local AI</span>
+          </div>
+          <button type="button" class="icon-btn" @click="handleHideSidebarBtnClick" aria-label="Collapse inspector"
+            title="Collapse inspector">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+              stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
+              <path d="m15 9-3 3 3 3" />
             </svg>
+          </button>
+        </div>
+
+        <div class="sidebar-body">
+          <template x-if="sessionMode">
+            <div class="session-lock-note">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              <span>RAG, Role, and System Prompt are locked during an active chat. Start a new chat to change them.</span>
+            </div>
+          </template>
+
+          <div class="control">
+            <label for="rag">RAG</label>
+            <select id="rag" x-model="settings.rag" :disabled="sessionMode">
+              <template x-for="rag in rags" :key="rag">
+                <option :value="rag" :selected="rag == settings.rag" x-text="rag || 'None'"></option>
+              </template>
+            </select>
+          </div>
+
+          <div class="control">
+            <label for="role">Role</label>
+            <select id="role" x-model="settings.role" :disabled="sessionMode">
+              <template x-for="role in roles" :key="role.name">
+                <option :value="role.name" :selected="role.name == settings.role" x-text="role.name || 'None'"></option>
+              </template>
+            </select>
+          </div>
+
+          <div class="control">
+            <label for="prompt">System Prompt</label>
+            <textarea id="prompt" x-model="settings.prompt" :disabled="sessionMode"
+              placeholder="Optional system instructions or few-shot examples…"></textarea>
+          </div>
+
+          <div class="sidebar-divider"></div>
+
+          <div class="control">
+            <label for="max_output_tokens">
+              <span>Max Output Tokens</span>
+              <span class="control-hint" x-show="modelData.max_output_token"
+                x-text="'1–' + modelData.max_output_token"></span>
+            </label>
+            <input type="number" id="max_output_tokens" x-model.number="settings.max_output_tokens" min="1"
+              :max="modelData.max_output_token || null" placeholder="Default">
+          </div>
+
+          <div class="control-row">
+            <div class="control">
+              <label for="temperature">Temperature</label>
+              <input type="number" id="temperature" x-model.number="settings.temperature" step="0.1" min="0" max="2"
+                placeholder="Default">
+            </div>
+
+            <div class="control">
+              <label for="top_p">Top P</label>
+              <input type="number" id="top_p" x-model.number="settings.top_p" step="0.05" min="0" max="1"
+                placeholder="Default">
+            </div>
           </div>
         </div>
+
+        <div class="sidebar-footer">
+          <a href="/arena?num=2" style="font-size: 0.75rem; font-weight: 500; text-decoration: none;">Compare in Arena</a>
+          <span class="vision-pill" x-show="modelData.supports_vision" x-cloak>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+              stroke-linejoin="round">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            Vision
+          </span>
+        </div>
       </div>
-      <div class="chat-body" x-ref="chat-body" @scroll="handleScrollChatBody">
-        <template x-for="(message, index) in messages" :key="message.id">
-          <div class="chat-message" @mouseover="hoveredMessageIndex = index" @mouseleave="messageHoveredIndex = null">
-            <div class="chat-avatar" :class="message.role == 'user' ? 'chat-avatar user' : 'chat-avatar assistant'">
-              <template x-if="message.role == 'user'">
-                <svg fill="currentColor" viewBox="0 0 16 16">
-                  <path d="M11 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0" />
-                  <path fill-rule="evenodd"
-                    d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8m8-7a7 7 0 0 0-5.468 11.37C3.242 11.226 4.805 10 8 10s4.757 1.225 5.468 2.37A7 7 0 0 0 8 1" />
-                </svg>
-              </template>
-              <template x-if="message.role == 'assistant'">
-                <svg fill="currentColor" viewBox="0 0 16 16">
-                  <path
-                    d="M6 12.5a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3a.5.5 0 0 1-.5-.5M3 8.062C3 6.76 4.235 5.765 5.53 5.886a26.6 26.6 0 0 0 4.94 0C11.765 5.765 13 6.76 13 8.062v1.157a.93.93 0 0 1-.765.935c-.845.147-2.34.346-4.235.346s-3.39-.2-4.235-.346A.93.93 0 0 1 3 9.219zm4.542-.827a.25.25 0 0 0-.217.068l-.92.9a25 25 0 0 1-1.871-.183.25.25 0 0 0-.068.495c.55.076 1.232.149 2.02.193a.25.25 0 0 0 .189-.071l.754-.736.847 1.71a.25.25 0 0 0 .404.062l.932-.97a25 25 0 0 0 1.922-.188.25.25 0 0 0-.068-.495c-.538.074-1.207.145-1.98.189a.25.25 0 0 0-.166.076l-.754.785-.842-1.7a.25.25 0 0 0-.182-.135" />
-                  <path
-                    d="M8.5 1.866a1 1 0 1 0-1 0V3h-2A4.5 4.5 0 0 0 1 7.5V8a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1v1a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1v-.5A4.5 4.5 0 0 0 10.5 3h-2zM14 7.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7.5A3.5 3.5 0 0 1 5.5 4h5A3.5 3.5 0 0 1 14 7.5" />
-                </svg>
-              </template>
-            </div>
-            <div class="chat-message-content">
-              <!-- message -->
-              <template x-if="message.role == 'assistant' && message.html">
-                <div class="markdown-body" x-html="message.html"></div>
-              </template>
-              <template x-if="message.role == 'assistant' && message.state == 'loading'">
-                <div class="spinner"></div>
-              </template>
-              <template x-if="message.role == 'user' && Array.isArray(message.content)">
-                <div class="message-text-images">
-                  <template x-if="message.content[0].text">
-                    <div class="message-text" x-text="message.content[0].text"></div>
-                  </template>
-                  <div class="message-image-bar">
-                    <template x-for="part in message.content">
-                      <template x-if="part.type == 'image_url'">
-                        <div class="message-image">
-                          <img :src="part.image_url.url" alt="Image Message Part">
-                        </div>
-                      </template>
-                    </template>
-                  </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-panel" x-ref="main-panel">
+      <!-- Focus Mode Floating Exit Bar -->
+      <div class="focus-bar" x-cloak x-show="focusMode">
+        <span class="focus-bar-model" x-text="settings.model"></span>
+        <button type="button" class="focus-exit-btn" @click="toggleFocusMode"
+          aria-label="Exit Focus Mode (Ctrl/Cmd+Shift+F)" title="Exit Focus Mode (Ctrl/Cmd+Shift+F)">
+          Exit Focus
+        </button>
+      </div>
+
+      <header class="chat-header" x-show="!focusMode">
+        <div class="header-left">
+          <button type="button" class="icon-btn" @click="toggleSidebar"
+            :aria-label="sidebarOpen ? 'Hide inspector' : 'Show inspector'"
+            :title="sidebarOpen ? 'Hide inspector' : 'Show inspector'">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+              stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
+            </svg>
+          </button>
+
+          <!-- Searchable Model Explorer -->
+          <div class="model-picker-wrap" @click.outside="closeModelPicker(false)">
+            <button type="button" id="model-picker-btn" x-ref="modelPickerBtn" class="model-picker-btn"
+              @click="toggleModelPicker" aria-haspopup="listbox" :aria-expanded="String(modelPickerOpen)"
+              aria-controls="model-picker-listbox" aria-label="Select model" :title="settings.model">
+              <span class="model-picker-label" x-text="settings.model || 'Select model'"></span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+
+            <div class="model-popover" x-cloak x-show="modelPickerOpen" @keydown.escape.stop="closeModelPicker(true)">
+              <div class="model-popover-search">
+                <input type="text" class="model-search-input" x-ref="modelSearch" x-model="modelQuery"
+                  placeholder="Filter configured models…" aria-label="Filter models">
+                <div class="model-popover-meta">
+                  <span x-text="filteredModels.length + ' configured'"></span>
+                  <span>No weights loaded on browse</span>
                 </div>
-              </template>
-              <template
-                x-if="message.role == 'user' && Object.prototype.toString.call(message.content) == '[object String]'">
-                <div class="message-text" x-text="message.content"></div>
-              </template>
-              <!-- toolbox -->
-              <template x-if="index == hoveredMessageIndex">
-                <div class="message-toolbox">
-                  <div class="copy-message-btn" @click="handleCopyMessage(message.content)" title=" Copy">
-                    <svg fill="currentColor" viewBox="0 0 16 16">
-                      <path fill-rule="evenodd"
-                        d="M4 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1h1v1a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h1v1z" />
-                    </svg>
+              </div>
+              <div id="model-picker-listbox" class="model-listbox" role="listbox" aria-label="Configured models">
+                <template x-if="filteredModels.length === 0">
+                  <div class="model-empty" x-text="`No models match “${modelQuery}”`"></div>
+                </template>
+                <template x-for="model in filteredModels" :key="model.id">
+                  <button type="button" role="option" class="model-option"
+                    :class="{ selected: model.id === settings.model }"
+                    :aria-selected="String(model.id === settings.model)" @click="selectModel(model.id)">
+                    <div class="model-option-top">
+                      <span class="model-option-name" x-text="formatModelName(model.id)"></span>
+                      <span class="model-chip configured"
+                        x-text="model.id === settings.model ? 'Selected' : 'Configured'"></span>
+                    </div>
+                    <span class="model-option-id" x-text="model.id"></span>
+                    <div class="model-option-badges">
+                      <template x-if="model.supports_vision">
+                        <span class="model-chip vision">Vision</span>
+                      </template>
+                      <template x-if="model.max_output_tokens">
+                        <span class="model-chip" x-text="'Max ' + model.max_output_tokens"></span>
+                      </template>
+                    </div>
+                  </button>
+                </template>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="header-right">
+          <nav class="nav-switch" aria-label="Workspace mode">
+            <a href="/playground" class="nav-tab active" aria-current="page">Playground</a>
+            <a href="/arena?num=2" class="nav-tab">Arena</a>
+          </nav>
+
+          <div class="header-divider" aria-hidden="true"></div>
+
+          <button type="button" class="icon-btn" :class="{ 'is-active': showPerfPanel }" @click="togglePerfPanel"
+            :aria-expanded="String(showPerfPanel)" aria-controls="perf-observatory"
+            aria-label="Toggle Performance Observatory (Ctrl/Cmd+Shift+P)"
+            title="Performance Observatory (Ctrl/Cmd+Shift+P)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+              stroke-linejoin="round">
+              <path d="M3 3v18h18" />
+              <path d="m19 9-5 5-4-4-3 3" />
+            </svg>
+          </button>
+
+          <button type="button" class="icon-btn" :class="{ 'is-active': focusMode }" @click="toggleFocusMode"
+            aria-label="Focus Mode (Ctrl/Cmd+Shift+F)" title="Focus Mode (Ctrl/Cmd+Shift+F)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+              stroke-linejoin="round">
+              <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+            </svg>
+          </button>
+
+          <button type="button" class="icon-btn icon-btn-labeled" @click="handleNewChat"
+            aria-label="New Chat (Ctrl/Cmd+Shift+O)" title="New Chat (Ctrl/Cmd+Shift+O)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+              stroke-linejoin="round">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span class="btn-label-desktop">New Chat</span>
+          </button>
+
+          <button type="button" class="icon-btn" @click="showModal = 'list-sessions'"
+            aria-label="List Sessions (Ctrl/Cmd+Shift+L)" title="Sessions (Ctrl/Cmd+Shift+L)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+              stroke-linejoin="round">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+            <span class="count-badge" x-show="sessions.length > 0" x-text="sessions.length" x-cloak></span>
+          </button>
+
+          <button type="button" class="icon-btn" @click="toggleTheme"
+            :aria-label="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+            :title="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'">
+            <template x-if="theme === 'dark'">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                stroke-linejoin="round">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2m-7.07-14.93 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              </svg>
+            </template>
+            <template x-if="theme !== 'dark'">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                stroke-linejoin="round">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+              </svg>
+            </template>
+          </button>
+        </div>
+      </header>
+
+      <!-- Truthful Performance Observatory (Zero-Polling) -->
+      <section id="perf-observatory" class="perf-panel" x-cloak x-show="showPerfPanel && !focusMode"
+        aria-label="Performance Observatory">
+        <div class="perf-panel-inner">
+          <div class="perf-grid">
+            <div class="perf-cell">
+              <span class="perf-label">Selected Model</span>
+              <span class="perf-value" x-text="settings.model || '—'" :title="settings.model"></span>
+            </div>
+            <div class="perf-cell">
+              <span class="perf-label">Stream State</span>
+              <span class="perf-value" :class="'state-' + perf.state.toLowerCase()" x-text="perf.state"></span>
+            </div>
+            <div class="perf-cell">
+              <span class="perf-label">TTFT (client)</span>
+              <span class="perf-value" x-text="perf.ttftMs !== null ? (perf.ttftMs + ' ms') : '—'"></span>
+            </div>
+            <div class="perf-cell">
+              <span class="perf-label">Throughput (client)</span>
+              <span class="perf-value" x-text="perf.throughputLabel" :title="perf.throughputLabel"></span>
+            </div>
+          </div>
+          <div class="perf-unavailable-row">
+            <span class="perf-unavailable-item"><strong>Runtime:</strong> Unavailable (not exposed by gateway)</span>
+            <span class="perf-unavailable-item"><strong>RAM / VRAM:</strong> Unavailable (not exposed by gateway)</span>
+            <span class="perf-unavailable-item"><strong>GPU / Temp:</strong> Unavailable (not exposed by gateway)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Conversation Stream -->
+      <div class="chat-body" x-ref="chat-body" @scroll="handleScrollChatBody">
+        <div class="chat-stream">
+          <!-- Empty State -->
+          <div class="empty-state" x-show="messages.length === 0">
+            <div class="empty-state-head">
+              <h1>LIA Local AI</h1>
+              <p>Local-first AI workbench over AIChat. Inspect prompts, tune sampling parameters, and stream responses locally.</p>
+            </div>
+
+            <div class="starter-chips">
+              <button type="button" class="starter-chip"
+                @click="useStarterPrompt('Explain the trade-offs between channels and mutexes in Rust with a concise code example.')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                  stroke-linejoin="round">
+                  <polyline points="16 18 22 12 16 6" />
+                  <polyline points="8 6 2 12 8 18" />
+                </svg>
+                <span>Compare Rust channels vs mutexes</span>
+              </button>
+              <button type="button" class="starter-chip"
+                @click="useStarterPrompt('Review this SQL query for index usage and potential performance bottlenecks:\n\nSELECT ')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                  stroke-linejoin="round">
+                  <ellipse cx="12" cy="5" rx="9" ry="3" />
+                  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+                  <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3" />
+                </svg>
+                <span>Analyze a SQL query</span>
+              </button>
+              <button type="button" class="starter-chip"
+                @click="useStarterPrompt('Write a clean shell one-liner to find the 10 largest files in the current directory recursively.')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                  stroke-linejoin="round">
+                  <polyline points="4 17 10 11 4 5" />
+                  <line x1="12" y1="19" x2="20" y2="19" />
+                </svg>
+                <span>Shell one-liner for large files</span>
+              </button>
+              <button type="button" class="starter-chip"
+                @click="useStarterPrompt('Summarize the key differences between HTTP/2 and HTTP/3 in a compact comparison table.')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+                  stroke-linejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="M3 9h18M9 21V9" />
+                </svg>
+                <span>HTTP/2 vs HTTP/3 table</span>
+              </button>
+            </div>
+
+            <div class="shortcut-hints">
+              <span class="shortcut-hint"><kbd>Ctrl/Cmd+Shift+O</kbd> New chat</span>
+              <span class="shortcut-hint"><kbd>Ctrl/Cmd+Shift+L</kbd> Sessions</span>
+              <span class="shortcut-hint"><kbd>Ctrl/Cmd+Shift+F</kbd> Focus</span>
+              <span class="shortcut-hint"><kbd>Ctrl/Cmd+Shift+P</kbd> Telemetry</span>
+            </div>
+          </div>
+
+          <!-- Messages List -->
+          <div class="messages-list" x-show="messages.length > 0">
+            <template x-for="(message, index) in messages" :key="message.id">
+              <article class="chat-message"
+                :class="[message.role === 'user' ? 'is-user' : 'is-assistant', { 'is-hovered': hoveredMessageIndex === index }]"
+                @mouseenter="hoveredMessageIndex = index" @mouseleave="hoveredMessageIndex = null"
+                @focusin="hoveredMessageIndex = index">
+
+                <template x-if="message.role === 'assistant'">
+                  <div class="message-meta">
+                    <span class="message-avatar assistant" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z" />
+                        <path d="M12 12 4 7.5M12 12l8-4.5M12 12v9" />
+                      </svg>
+                    </span>
+                    <span x-text="settings.model || 'Assistant'"></span>
                   </div>
+                </template>
+
+                <div class="chat-message-content">
+                  <!-- Assistant Markdown -->
+                  <template x-if="message.role == 'assistant' && message.html">
+                    <div class="markdown-body" x-html="message.html"></div>
+                  </template>
+
+                  <!-- Assistant Loading -->
+                  <template x-if="message.role == 'assistant' && message.state == 'loading'">
+                    <div class="loading-indicator" role="status" aria-live="polite">
+                      <span class="loading-dots" aria-hidden="true">
+                        <span></span><span></span><span></span>
+                      </span>
+                      <span>Generating…</span>
+                    </div>
+                  </template>
+
+                  <!-- User Multimodal -->
+                  <template x-if="message.role == 'user' && Array.isArray(message.content)">
+                    <div class="message-text-images">
+                      <template x-if="message.content[0] && message.content[0].text">
+                        <div class="message-text" x-text="message.content[0].text"></div>
+                      </template>
+                      <div class="message-image-bar">
+                        <template x-for="part in message.content">
+                          <template x-if="part.type == 'image_url'">
+                            <div class="message-image">
+                              <img :src="part.image_url.url" alt="Attached image">
+                            </div>
+                          </template>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+
+                  <!-- User Text -->
+                  <template
+                    x-if="message.role == 'user' && Object.prototype.toString.call(message.content) == '[object String]'">
+                    <div class="message-text" x-text="message.content"></div>
+                  </template>
+                </div>
+
+                <!-- Message Actions Toolbox -->
+                <div class="message-toolbox" role="toolbar" aria-label="Message actions">
+                  <button type="button" class="msg-action-btn copy-message-btn"
+                    @click="handleCopyMessage(message.content)" aria-label="Copy message" title="Copy message">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+                      stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="9" y="9" width="13" height="13" rx="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                  </button>
+
                   <template
                     x-if="index == messages.length - 1 && (message.state == 'succeed' || message.state == 'failed')">
-                    <div class="regenerate-message-btn" @click="handleRegenerateMessage" title="Regenerate">
-                      <svg fill="currentColor" viewBox="0 0 16 16">
-                        <path fill-rule="evenodd" d="M8 3a5 5 0 1 0 4.546 2.914.5.5 0 0 1 .908-.417A6 6 0 1 1 8 2z" />
-                        <path
-                          d="M8 4.466V.534a.25.25 0 0 1 .41-.192l2.36 1.966c.12.1.12.284 0 .384L8.41 4.658A.25.25 0 0 1 8 4.466" />
+                    <button type="button" class="msg-action-btn regenerate-message-btn"
+                      @click="handleRegenerateMessage(index)" aria-label="Regenerate response"
+                      title="Regenerate response">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                        <path d="M21 3v6h-6" />
                       </svg>
-                    </div>
+                    </button>
                   </template>
+
                   <template x-if="message.state == 'succeed' && !!window.speechSynthesis">
-                    <div class="tts-message-btn" @click="handleTTSMessage(message.content)" title="Text to speech">
-                      <svg fill="currentColor" viewBox="0 0 16 16">
-                        <path
-                          d="M11.536 14.01A8.47 8.47 0 0 0 14.026 8a8.47 8.47 0 0 0-2.49-6.01l-.708.707A7.48 7.48 0 0 1 13.025 8c0 2.071-.84 3.946-2.197 5.303z" />
-                        <path
-                          d="M10.121 12.596A6.48 6.48 0 0 0 12.025 8a6.48 6.48 0 0 0-1.904-4.596l-.707.707A5.48 5.48 0 0 1 11.025 8a5.48 5.48 0 0 1-1.61 3.89z" />
-                        <path
-                          d="M10.025 8a4.5 4.5 0 0 1-1.318 3.182L8 10.475A3.5 3.5 0 0 0 9.025 8c0-.966-.392-1.841-1.025-2.475l.707-.707A4.5 4.5 0 0 1 10.025 8M7 4a.5.5 0 0 0-.812-.39L3.825 5.5H1.5A.5.5 0 0 0 1 6v4a.5.5 0 0 0 .5.5h2.325l2.363 1.89A.5.5 0 0 0 7 12zM4.312 6.39 6 5.04v5.92L4.312 9.61A.5.5 0 0 0 4 9.5H2v-3h2a.5.5 0 0 0 .312-.11" />
+                    <button type="button" class="msg-action-btn tts-message-btn"
+                      @click="handleTTSMessage(message.content)" aria-label="Read aloud" title="Read aloud">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                        <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
                       </svg>
-                    </div>
+                    </button>
                   </template>
+                </div>
+              </article>
+            </template>
+          </div>
+        </div>
+      </div>
+
+      <!-- Floating Scroll-to-Bottom Button -->
+      <button type="button" class="scroll-to-bottom-btn" x-cloak x-show="isShowScrollToBottomBtn"
+        @click="handleScrollToBottom" aria-label="Scroll to bottom" title="Scroll to bottom">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+          stroke-linejoin="round">
+          <path d="M12 5v14" />
+          <path d="m19 12-7 7-7-7" />
+        </svg>
+      </button>
+
+      <!-- Docked Bottom Composer -->
+      <div class="input-panel">
+        <div class="composer-wrap">
+          <div class="composer-box">
+            <div class="input-image-bar" x-show="images.length > 0" x-cloak>
+              <template x-for="(image, index) in images" :key="index">
+                <div class="input-image-item">
+                  <img :src="image" alt="Attached image preview">
+                  <button type="button" class="image-remove-btn" @click="images.splice(index, 1)"
+                    aria-label="Remove image" title="Remove image">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+                      stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M18 6 6 18M6 6l12 12" />
+                    </svg>
+                  </button>
                 </div>
               </template>
             </div>
-          </div>
-        </template>
-      </div>
-      <div class="scroll-to-bottom-btn" x-cloak x-show="isShowScrollToBottomBtn" @click="handleScrollToBottom">
-        <svg fill="currentColor" viewBox="0 0 16 16">
-          <path fill-rule="evenodd"
-            d="M1 8a7 7 0 1 0 14 0A7 7 0 0 0 1 8m15 0A8 8 0 1 1 0 8a8 8 0 0 1 16 0M8.5 4.5a.5.5 0 0 0-1 0v5.793L5.354 8.146a.5.5 0 1 0-.708.708l3 3a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 10.293z" />
-        </svg>
-      </div>
-      <div class="input-panel">
-        <div class="input-panel-inner">
-          <textarea id="chat-input" x-model="input" x-ref="input" @keydown.enter="handleEnterKeyDown"
-            placeholder="Ask Anything" autofocus></textarea>
-          <div class="input-image-bar" x-show="images.length > 0">
-            <template x-for="(image, index) in images">
-              <div class="input-image-item">
-                <img :src="image" alt="Preview image">
-                <div class="image-remove-btn" @click="images.splice(index, 1);">
-                  <svg fill="currentColor" viewBox="0 0 16 16">
-                    <path
-                      d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0z" />
-                    <path
-                      d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4zM2.5 3h11V2h-11z" />
+
+            <textarea id="chat-input" x-model="input" x-ref="input" @keydown.enter="handleEnterKeyDown" rows="1"
+              placeholder="Message the model…" aria-label="Message input" autofocus></textarea>
+
+            <div class="composer-footer">
+              <div class="composer-left">
+                <label class="image-upload-btn" x-show="modelData.supports_vision" x-cloak
+                  title="Attach images" aria-label="Attach images">
+                  <input type="file" multiple accept=".jpg,.jpeg,.png,.webp" @change="handleImageUpload"
+                    aria-label="Attach images">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <circle cx="9" cy="9" r="2" />
+                    <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
                   </svg>
-                </div>
+                </label>
+                <span class="composer-hint">Enter to send · Shift+Enter for newline</span>
               </div>
-            </template>
+
+              <div class="composer-actions">
+                <template x-if="asking">
+                  <button type="button" class="send-btn stop-btn" @click="handleCancelAsk"
+                    aria-label="Stop generating" title="Stop generating">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+                      stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+                    </svg>
+                    <span>Stop</span>
+                  </button>
+                </template>
+                <template x-if="!asking">
+                  <button type="button" class="send-btn" :disabled="!(input.trim() || images.length > 0)"
+                    @click="handleAsk" aria-label="Send message" title="Send message (Enter)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+                      stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 19V5" />
+                      <path d="m5 12 7-7 7 7" />
+                    </svg>
+                    <span>Send</span>
+                  </button>
+                </template>
+              </div>
+            </div>
           </div>
-          <template x-if="asking">
-            <div class="input-toolbox">
-              <div class="input-btn" @click="handleCancelAsk">
-                <svg fill="currentColor" viewBox="0 0 16 16">
-                  <path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16" />
-                  <path
-                    d="M5 6.5A1.5 1.5 0 0 1 6.5 5h3A1.5 1.5 0 0 1 11 6.5v3A1.5 1.5 0 0 1 9.5 11h-3A1.5 1.5 0 0 1 5 9.5z" />
-                </svg>
-              </div>
-            </div>
-          </template>
-          <template x-if="!asking">
-            <div class="input-toolbox">
-              <div class="image-btn" x-show="modelData.supports_vision">
-                <input type="file" multiple accept=".jpg,.jpeg,.png,.webp" @change="handleImageUpload">
-                <svg fill="currentColor" viewBox="0 0 16 16">
-                  <path d="M6.002 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0" />
-                  <path
-                    d="M2.002 1a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm12 1a1 1 0 0 1 1 1v6.5l-3.777-1.947a.5.5 0 0 0-.577.093l-3.71 3.71-2.66-1.772a.5.5 0 0 0-.63.062L1.002 12V3a1 1 0 0 1 1-1z" />
-                </svg>
-              </div>
-              <div class="input-btn" :class="(input.trim() || images.length > 0) ? 'input-btn' : 'input-btn disabled'"
-                @click="handleAsk">
-                <svg fill="currentColor" viewBox="0 0 16 16">
-                  <path
-                    d="M2 16a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2zm6.5-4.5V5.707l2.146 2.147a.5.5 0 0 0 .708-.708l-3-3a.5.5 0 0 0-.708 0l-3 3a.5.5 0 1 0 .708.708L7.5 5.707V11.5a.5.5 0 0 0 1 0" />
-                </svg>
-              </div>
-            </div>
-          </template>
         </div>
       </div>
-    </div>
-    <div class="modal" x-cloak x-show="showModal == 'list-sessions'"
-      @click="if ($event.target == $el) { showModal = ''}">
+    </main>
+
+    <!-- Sessions Modal -->
+    <div class="modal" x-cloak x-show="showModal == 'list-sessions'" role="dialog" aria-modal="true"
+      aria-labelledby="sessions-modal-title" @click="if ($event.target == $el) { showModal = '' }">
       <div class="modal-content">
         <div class="modal-header">
-          <div class="title">Sessions</div>
-          <button class="close-btn" @click="showModal = ''">&times;</button>
+          <h2 id="sessions-modal-title" class="modal-title">Sessions</h2>
+          <button type="button" class="icon-btn" @click="showModal = ''" aria-label="Close sessions dialog"
+            title="Close (Esc)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+              stroke-linejoin="round">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
         </div>
         <div class="session-list">
+          <template x-if="sessions.length === 0">
+            <div class="session-empty">No saved sessions yet. Conversations are saved here when you start a new chat.</div>
+          </template>
           <template x-for="session in sessions" :key="session.id">
-            <div class="session-item" @click="handleSelectSession(session.id)">
-              <div class="session-title" x-text="session.sessionTitle"></div>
-            </div>
+            <button type="button" class="session-item" :class="{ active: session.id === selectSessionId }"
+              @click="handleSelectSession(session.id)">
+              <span class="session-title" x-text="session.sessionTitle"></span>
+            </button>
           </template>
         </div>
       </div>
     </div>
-    <div id="toast" class="toast"></div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
+
   <script>
     const QUERY = parseQueryString();
     const API_BASE = QUERY.api_base || "./v1";
@@ -845,6 +2435,16 @@
       setupMarked();
       setupApp();
     });
+
+    function applyTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      const lightLink = document.getElementById("hljs-light");
+      const darkLink = document.getElementById("hljs-dark");
+      if (lightLink && darkLink) {
+        lightLink.disabled = theme === "dark";
+        darkLink.disabled = theme !== "dark";
+      }
+    }
 
     function setupApp() {
       let msgIdx = 0;
@@ -877,8 +2477,43 @@
         sessionTitle: "",
         selectSessionId: null,
         sessions: [],
+        theme: document.documentElement.getAttribute("data-theme") || "light",
+        sidebarOpen: window.innerWidth > 900,
+        modelPickerOpen: false,
+        modelQuery: "",
+        focusMode: false,
+        showPerfPanel: false,
+        perf: {
+          state: "Idle",
+          ttftMs: null,
+          elapsedMs: null,
+          chunks: 0,
+          chars: 0,
+          completionTokens: null,
+          throughputLabel: "—",
+        },
+
+        get filteredModels() {
+          const q = (this.modelQuery || "").trim().toLowerCase();
+          if (!q) return this.models;
+          return this.models.filter(m => {
+            const id = (m.id || "").toLowerCase();
+            const name = (m.name || "").toLowerCase();
+            return id.includes(q) || name.includes(q);
+          });
+        },
 
         async init() {
+          if (window.matchMedia) {
+            const media = window.matchMedia("(prefers-color-scheme: dark)");
+            media.addEventListener?.("change", (e) => {
+              if (!localStorage.getItem("aichat-theme")) {
+                this.theme = e.matches ? "dark" : "light";
+                applyTheme(this.theme);
+              }
+            });
+          }
+
           await Promise.all([
             fetchJSON(MODELS_API).then(models => {
               this.models = models.filter(v => !v.type || v.type === "chat");
@@ -892,7 +2527,7 @@
             fetchJSON(ROLES_API).then(roles => {
               this.roles.push(...roles.filter(v => !!v.prompt));
             }).catch(() => { }),
-          ])
+          ]);
           this.$refs.input.addEventListener("paste", (e) => this.handlePaste(e));
           this.$watch("input", () => this.autosizeInput(this.$refs.input));
           this.$watch("settings", () => this.updateUrl());
@@ -905,13 +2540,85 @@
           if (!this.rags.find(rag => rag === this.settings.rag)) {
             this.settings.rag = "";
           }
-          this.$watch("settings.role", () => this.handleRoleChange())
+          this.$watch("settings.role", () => this.handleRoleChange());
           if (this.roles.find(role => role.name === this.settings.role)) {
             this.handleRoleChange();
           } else {
             this.settings.role = "";
           }
-          document.addEventListener("keydown", (event) => this.handleKeyDown(event))
+          document.addEventListener("keydown", (event) => this.handleKeyDown(event));
+        },
+
+        toggleTheme() {
+          this.theme = this.theme === "dark" ? "light" : "dark";
+          localStorage.setItem("aichat-theme", this.theme);
+          applyTheme(this.theme);
+        },
+
+        toggleSidebar() {
+          this.sidebarOpen = !this.sidebarOpen;
+        },
+
+        toggleModelPicker() {
+          this.modelPickerOpen = !this.modelPickerOpen;
+          if (this.modelPickerOpen) {
+            this.modelQuery = "";
+            this.$nextTick(() => {
+              this.$refs?.modelSearch?.focus();
+            });
+          }
+        },
+
+        closeModelPicker(restoreFocus = false) {
+          if (!this.modelPickerOpen) return;
+          this.modelPickerOpen = false;
+          if (restoreFocus) {
+            this.$nextTick(() => {
+              this.$refs?.modelPickerBtn?.focus();
+            });
+          }
+        },
+
+        selectModel(id) {
+          this.settings.model = id;
+          this.closeModelPicker(true);
+        },
+
+        formatModelName(id) {
+          if (!id) return "";
+          const colonIdx = id.indexOf(":");
+          return colonIdx > -1 ? id.slice(colonIdx + 1) : id;
+        },
+
+        toggleFocusMode() {
+          this.focusMode = !this.focusMode;
+          if (this.focusMode) {
+            this.closeModelPicker(false);
+          }
+        },
+
+        togglePerfPanel() {
+          this.showPerfPanel = !this.showPerfPanel;
+        },
+
+        resetPerf() {
+          this.perf = {
+            state: "Idle",
+            ttftMs: null,
+            elapsedMs: null,
+            chunks: 0,
+            chars: 0,
+            completionTokens: null,
+            throughputLabel: "—",
+          };
+        },
+
+        useStarterPrompt(text) {
+          this.input = text;
+          this.$nextTick(() => {
+            this.autosizeInput(this.$refs.input);
+            this.focusInput();
+          });
         },
 
         handleAsk() {
@@ -921,12 +2628,12 @@
             return;
           }
           if (this.messages.length === 0) {
-            let sessionTitle = ""
+            let sessionTitle = "";
             if (this.images.length > 0) {
-              sessionTitle = `🖼️x${this.images.length} `
+              sessionTitle = `[${this.images.length} img] `;
             }
             if (this.input) {
-              sessionTitle += this.input.trim().replace(/\n/g, "↵").slice(0, 200);
+              sessionTitle += this.input.trim().replace(/\n/g, " ").slice(0, 200);
             }
             this.sessionTitle = sessionTitle;
           }
@@ -948,7 +2655,7 @@
               id: msgIdx++,
               role: "user",
               content: parts,
-            })
+            });
           }
           this.messages.push({
             id: msgIdx++,
@@ -964,10 +2671,11 @@
           this.ask();
         },
 
-        handleRegenerateMessage() {
+        handleRegenerateMessage(index) {
           const lastIndex = this.messages.length - 1;
-          if (lastIndex !== this.hoveredMessageIndex) {
-            return
+          const targetIndex = typeof index === "number" ? index : this.hoveredMessageIndex;
+          if (this.asking || lastIndex < 0 || lastIndex !== targetIndex) {
+            return;
           }
           let lastMessage = this.messages[lastIndex];
           lastMessage.content = "";
@@ -1004,7 +2712,8 @@
           if (this.settings.prompt && !this.settings.role) {
             return;
           }
-          this.settings.prompt = this.roles.find(role => role.name === this.settings.role).prompt;
+          const role = this.roles.find(role => role.name === this.settings.role);
+          this.settings.prompt = role ? role.prompt : "";
         },
 
         handleScrollChatBody(event) {
@@ -1029,18 +2738,15 @@
         },
 
         handleShowSidebarBtnClick() {
-          this.$refs.sidebar.style.display = 'block';
-          this.$refs["main-panel"]._display = this.$refs["main-panel"].style.display;
-          this.$refs["main-panel"].style.display = "none";
+          this.sidebarOpen = true;
         },
 
         handleHideSidebarBtnClick() {
-          this.$refs.sidebar.style.display = 'none';
-          this.$refs["main-panel"].style.display = this.$refs["main-panel"]._display;
+          this.sidebarOpen = false;
         },
 
         handleEnterKeyDown(event) {
-          if (event.shiftKey) {
+          if (event.shiftKey || event.isComposing) {
             return;
           }
           event.preventDefault();
@@ -1049,15 +2755,10 @@
 
         handleCopyCode(event) {
           const $btn = event.target;
-          const $code = $btn.closest('.code-block').querySelector("code");
+          const $code = $btn.closest(".code-block")?.querySelector("code");
           if ($code) {
-            const range = document.createRange();
-            range.selectNodeContents($code);
-            window.getSelection().removeAllRanges();
-            window.getSelection().addRange(range);
-            document.execCommand('copy');
-            window.getSelection().removeAllRanges();
-            toast("Copied Code");
+            copyTextToClipboard($code.textContent || "");
+            toast("Copied code");
           }
         },
 
@@ -1065,15 +2766,8 @@
           if (Array.isArray(content)) {
             content = content.map(v => v.text || "").join("");
           }
-
-          const $tempTextArea = document.createElement("textarea");
-          $tempTextArea.value = content;
-          document.body.appendChild($tempTextArea);
-          $tempTextArea.select();
-          $tempTextArea.setSelectionRange(0, 99999); // For mobile devices
-          document.execCommand("copy");
-          document.body.removeChild($tempTextArea);
-          toast("Copied Message")
+          copyTextToClipboard(content);
+          toast("Copied message");
         },
 
         async handleImageUpload(event) {
@@ -1087,26 +2781,44 @@
         },
 
         async handlePaste(event) {
-          const files = Array.from(event.clipboardData.items).filter(v => v.type.startsWith('image/')).map(v => v.getAsFile());
+          const files = Array.from(event.clipboardData.items)
+            .filter(v => v.type.startsWith("image/"))
+            .map(v => v.getAsFile())
+            .filter(Boolean);
+          if (files.length === 0) {
+            return;
+          }
           const urls = await Promise.all(files.map(file => convertImageToDataURL(file)));
           this.images.push(...urls);
         },
 
         handleKeyDown(event) {
-          const isMac = navigator.platform.toUpperCase().indexOf('MAC') > -1;
+          const isMac = navigator.platform.toUpperCase().indexOf("MAC") > -1;
           const controlKey = isMac ? event.metaKey : event.ctrlKey;
-          if (controlKey && event.shiftKey && event.key.toLowerCase() === 'o') {
+          if (controlKey && event.shiftKey && event.key.toLowerCase() === "o") {
             event.preventDefault();
             this.handleNewChat();
-          } else if (controlKey && event.shiftKey && event.key.toLowerCase() === 'l') {
+          } else if (controlKey && event.shiftKey && event.key.toLowerCase() === "l") {
             event.preventDefault();
-            this.showModal = 'list-sessions'
+            this.showModal = "list-sessions";
+          } else if (controlKey && event.shiftKey && event.key.toLowerCase() === "f") {
+            event.preventDefault();
+            this.toggleFocusMode();
+          } else if (controlKey && event.shiftKey && event.key.toLowerCase() === "p") {
+            event.preventDefault();
+            this.togglePerfPanel();
           } else if (event.shiftKey && event.key === "Escape") {
             event.preventDefault();
             this.focusInput();
+          } else if (this.modelPickerOpen && event.key === "Escape") {
+            event.preventDefault();
+            this.closeModelPicker(true);
           } else if (this.showModal && event.key === "Escape") {
             event.preventDefault();
             this.showModal = "";
+          } else if (event.key === "Escape" && this.sidebarOpen && window.innerWidth <= 900) {
+            event.preventDefault();
+            this.sidebarOpen = false;
           }
         },
 
@@ -1116,7 +2828,7 @@
           }
           if (this.sessionTitle) {
             const lastMessage = this.messages[this.messages.length - 1];
-            if (lastMessage.state === "loading") {
+            if (lastMessage && lastMessage.state === "loading") {
               lastMessage.state = "failed";
               lastMessage.error = "Error: Aborted";
               lastMessage.html = renderMarkdown(lastMessage.content, lastMessage.error);
@@ -1148,6 +2860,7 @@
           this.sessionMode = false;
           this.sessionTitle = "";
           this.selectSessionId = null;
+          this.resetPerf();
 
           this.focusInput();
         },
@@ -1176,22 +2889,23 @@
               newUrl.searchParams.delete(key);
             }
           });
-          history.replaceState(null, '', newUrl.toString());
+          history.replaceState(null, "", newUrl.toString());
         },
 
         autoScrollChatBodyToBottom() {
           if (this.shouldScrollChatBodyToBottom) {
             let $chatBody = this.$refs["chat-body"];
             if (!$chatBody) {
-              $chatBody = document.querySelector('[x-ref="chat-body"]')
+              $chatBody = document.querySelector('[x-ref="chat-body"]');
             }
             $chatBody.scrollTop = $chatBody.scrollHeight;
           }
         },
 
         autosizeInput($input) {
-          $input.style.height = 'auto';
-          $input.style.height = $input.scrollHeight + 'px';
+          if (!$input) return;
+          $input.style.height = "auto";
+          $input.style.height = Math.min($input.scrollHeight, 260) + "px";
         },
 
         focusInput() {
@@ -1207,6 +2921,17 @@
           const lastMessage = this.messages[this.messages.length - 1];
           const body = this.buildBody();
           let succeed = false;
+          const startTime = performance.now();
+          let firstTokenTime = null;
+          this.perf = {
+            state: "Streaming",
+            ttftMs: null,
+            elapsedMs: null,
+            chunks: 0,
+            chars: 0,
+            completionTokens: null,
+            throughputLabel: "—",
+          };
           try {
             if (this.settings.rag) {
               const message = body.messages[body.messages.length - 1];
@@ -1214,23 +2939,52 @@
                 message.content = await this.searchRag(this.settings.rag, message.content);
               }
             }
-            const stream = await fetchChatCompletions(CHAT_COMPLETIONS_URL, body, this.askAbortController.signal)
+            const stream = await fetchChatCompletions(CHAT_COMPLETIONS_URL, body, this.askAbortController.signal);
             for await (const chunk of stream) {
               lastMessage.state = "streaming";
-              lastMessage.content += chunk?.choices[0]?.delta?.content || "";
-              lastMessage.html = renderMarkdown(lastMessage.content, lastMessage.error);
-              this.$nextTick(() => {
-                this.autoScrollChatBodyToBottom();
-              });
+              if (chunk?.usage && typeof chunk.usage.completion_tokens === "number") {
+                this.perf.completionTokens = chunk.usage.completion_tokens;
+              }
+              const delta = chunk?.choices?.[0]?.delta?.content || "";
+              if (delta) {
+                if (firstTokenTime === null) {
+                  firstTokenTime = performance.now();
+                  this.perf.ttftMs = Math.round(firstTokenTime - startTime);
+                }
+                this.perf.chunks += 1;
+                this.perf.chars += delta.length;
+                lastMessage.content += delta;
+                lastMessage.html = renderMarkdown(lastMessage.content, lastMessage.error);
+                this.$nextTick(() => {
+                  this.autoScrollChatBodyToBottom();
+                });
+              }
+              if (firstTokenTime !== null) {
+                const genSec = Math.max((performance.now() - firstTokenTime) / 1000, 0.001);
+                if (this.perf.completionTokens !== null) {
+                  this.perf.throughputLabel = `${(this.perf.completionTokens / genSec).toFixed(1)} tok/s`;
+                } else {
+                  this.perf.throughputLabel = `${(this.perf.chunks / genSec).toFixed(1)} chunks/s · ${Math.round(this.perf.chars / genSec)} chars/s`;
+                }
+              }
             }
             lastMessage.state = "succeed";
             succeed = true;
+            this.perf.state = "Completed";
+            this.perf.elapsedMs = Math.round(performance.now() - startTime);
+            if (firstTokenTime !== null && this.perf.completionTokens !== null) {
+              const genSec = Math.max((performance.now() - firstTokenTime) / 1000, 0.001);
+              this.perf.throughputLabel = `${(this.perf.completionTokens / genSec).toFixed(1)} tok/s`;
+            }
           } catch (err) {
             lastMessage.state = "failed";
+            this.perf.elapsedMs = Math.round(performance.now() - startTime);
             if (this.askAbortController?.signal?.aborted) {
               lastMessage.error = "Error: Aborted";
+              this.perf.state = "Aborted";
             } else {
               lastMessage.error = err?.message || err;
+              this.perf.state = "Error";
             }
             lastMessage.html = renderMarkdown(lastMessage.content, lastMessage.error);
           }
@@ -1256,7 +3010,7 @@
 
         buildBody() {
           let messages = [];
-          for ([userMessage, assistantMessage] of chunkArray(this.messages, 2)) {
+          for (const [userMessage, assistantMessage] of chunkArray(this.messages, 2)) {
             if (assistantMessage.state === "failed") {
               continue;
             } else if (assistantMessage.state === "loading") {
@@ -1308,23 +3062,42 @@
             stream: true,
           };
           [["max_output_tokens", "max_tokens"], ["temperature"], ["top_p"]].forEach(([setting_key, body_key]) => {
-            if (typeof this.settings[setting_key] === "number") {
+            if (typeof this.settings[setting_key] === "number" && !Number.isNaN(this.settings[setting_key])) {
               body[body_key || setting_key] = this.settings[setting_key];
             }
           });
           const { max_output_token, require_max_tokens } = this.modelData;
           if (!body["max_tokens"] && require_max_tokens) {
             body["max_tokens"] = max_output_token;
-          };
+          }
           return body;
         },
       }));
+    }
 
+    function copyTextToClipboard(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).catch(() => fallbackCopyText(text));
+      } else {
+        fallbackCopyText(text);
+      }
+    }
+
+    function fallbackCopyText(text) {
+      const $tempTextArea = document.createElement("textarea");
+      $tempTextArea.value = text;
+      $tempTextArea.style.position = "fixed";
+      $tempTextArea.style.opacity = "0";
+      document.body.appendChild($tempTextArea);
+      $tempTextArea.select();
+      $tempTextArea.setSelectionRange(0, 99999);
+      document.execCommand("copy");
+      document.body.removeChild($tempTextArea);
     }
 
     async function fetchJSON(url) {
       const res = await fetch(url, { headers: getHeaders() });
-      const data = await res.json()
+      const data = await res.json();
       return data.data;
     }
 
@@ -1366,7 +3139,7 @@
           const line = lines[i];
           const message = line.replace(/^data: /, "");
           if (message === "[DONE]") {
-            continue
+            continue;
           }
           try {
             const parsed = JSON.parse(message);
@@ -1388,7 +3161,7 @@
       if (API_KEY) {
         headers["authorization"] = `Bearer ${API_KEY}`;
       }
-      return headers
+      return headers;
     }
 
     function retrieveModel(models, id) {
@@ -1402,7 +3175,7 @@
         max_output_token,
         supports_vision,
         require_max_tokens,
-      }
+      };
     }
 
     function toast(text, duration = 2500) {
@@ -1449,17 +3222,17 @@
       if (partsLength > 0 && partsLength % 2 === 0) {
         const cases = parts.reduce((acc, val, idx) => {
           if (idx % 2 === 0) {
-            acc.push({ input: val.trim() })
+            acc.push({ input: val.trim() });
           } else {
             acc[acc.length - 1].output = val.trim();
           }
           return acc;
         }, []);
         system = system ? system.trim() : "";
-        return { system, cases }
+        return { system, cases };
       }
 
-      return { system: prompt, cases: [] }
+      return { system: prompt, cases: [] };
     }
 
     function sanitizeMessages(messages) {
@@ -1473,7 +3246,7 @@
     }
 
     function stripThinkTag(text) {
-      return text.replace(/^\s*<think>([\s\S]*?)<\/think>(\s*|$)/g, '')
+      return text.replace(/^\s*<think>([\s\S]*?)<\/think>(\s*|$)/g, "");
     }
 
     function convertImageToDataURL(imageFile) {
@@ -1493,45 +3266,51 @@
     function setupMarked() {
       const renderer = {
         code({ text, lang }) {
+          const safeLang = lang ? escapeForHTML(lang.trim()) : "";
           const validLang = !!(lang && hljs.getLanguage(lang));
           const highlighted = validLang
             ? hljs.highlight(text, { language: lang }).value
             : escapeForHTML(text);
 
           return `<div class="code-block">
-        <pre><code class="hljs ${lang}">${highlighted}</code></pre>
-  <div class="copy-code-btn" @click="handleCopyCode" title="Copy code">
-    <svg fill="currentColor" viewBox="0 0 16 16">
-      <path fill-rule="evenodd" d="M4 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1h1v1a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h1v1z"/>
-    </svg>
+  <div class="code-block-header">
+    <span class="code-lang">${safeLang || "text"}</span>
+    <button type="button" class="copy-code-btn" @click="handleCopyCode" aria-label="Copy code" title="Copy code">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="9" y="9" width="13" height="13" rx="2"/>
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+      </svg>
+      <span>Copy</span>
+    </button>
   </div>
+  <pre><code class="hljs ${safeLang}">${highlighted}</code></pre>
 </div>`;
         }
       };
       const thinkExtension = {
-        name: 'think',
-        level: 'block',
+        name: "think",
+        level: "block",
         start(src) {
           const match = /^(\s*)<think>/.exec(src);
           if (match) {
-            return match[1].length
+            return match[1].length;
           } else {
             return -1;
           }
         },
-        tokenizer(src, tokens) {
+        tokenizer(src) {
           const rule = /^\s*<think>([\s\S]*?)(<\/think>|$)/;
           const match = rule.exec(src);
           if (match) {
             return {
-              type: 'think',
+              type: "think",
               raw: match[0],
               text: match[1].trim(),
             };
           }
         },
         renderer(token) {
-          const text = '<p>' + token.text.trim().replace(/\n+/g, '</p><p>') + '</p>';
+          const text = "<p>" + token.text.trim().replace(/\n+/g, "</p><p>") + "</p>";
           return `<details open class="think">
             <summary>Deeply thought</summary>
             <blockquote>${text}</blockquote>
@@ -1540,7 +3319,7 @@
       };
       marked.use({ renderer });
       marked.use(markedKatex({ throwOnError: false, inlineTolerantNoSpace: true }));
-      marked.use({ extensions: [thinkExtension] })
+      marked.use({ extensions: [thinkExtension] });
     }
 
     function escapeForHTML(input) {
@@ -1573,15 +3352,66 @@
     }
 
     function randomUUID() {
-      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+      return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
         const r = Math.random() * 16 | 0;
-        const v = c === 'x' ? r : (r & 0x3 | 0x8);
+        const v = c === "x" ? r : (r & 0x3 | 0x8);
         return v.toString(16);
       });
     }
 
-    function renderMarkdown(text, error = '') {
-      return marked.marked(text) + (error ? `<pre class="error">${error}</pre>` : '');
+    function sanitizeHtml(dirtyHtml) {
+      if (!dirtyHtml) return "";
+      const doc = new DOMParser().parseFromString(String(dirtyHtml), "text/html");
+      const forbiddenTags = new Set([
+        "script", "iframe", "object", "embed", "style",
+        "link", "meta", "base", "form", "noscript", "applet"
+      ]);
+      const urlAttrs = new Set(["href", "src", "xlink:href", "action", "formaction", "poster"]);
+      const safeDataImg = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i;
+      const unsafeScheme = /^(?:javascript|vbscript|data):/i;
+
+      const elements = Array.from(doc.body.querySelectorAll("*"));
+      for (const el of elements) {
+        const tag = el.tagName.toLowerCase();
+        if (forbiddenTags.has(tag)) {
+          el.remove();
+          continue;
+        }
+        const isCopyBtn = tag === "button" && el.classList.contains("copy-code-btn");
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          const rawVal = (attr.value || "").trim();
+          if (name.startsWith("on")) {
+            el.removeAttribute(attr.name);
+            continue;
+          }
+          if ((name.startsWith("x-") || name.startsWith("@") || name.startsWith(":")) &&
+              !(isCopyBtn && name === "@click" && rawVal === "handleCopyCode")) {
+            el.removeAttribute(attr.name);
+            continue;
+          }
+          if (name === "style") {
+            if (/expression\s*\(|javascript:|url\s*\(/i.test(rawVal)) {
+              el.removeAttribute(attr.name);
+            }
+            continue;
+          }
+          if (urlAttrs.has(name)) {
+            const normalized = rawVal.replace(/[\u0000-\u0020]+/g, "");
+            if (unsafeScheme.test(normalized)) {
+              if (!(name === "src" && safeDataImg.test(rawVal))) {
+                el.removeAttribute(attr.name);
+              }
+            }
+          }
+        }
+      }
+      return doc.body.innerHTML;
+    }
+
+    function renderMarkdown(text, error = "") {
+      const safeHtml = sanitizeHtml(marked.marked(text));
+      return safeHtml + (error ? `<pre class="error">${escapeForHTML(String(error))}</pre>` : "");
     }
   </script>
 </body>
