@@ -350,14 +350,11 @@ impl ResourceController {
             guard.last_reclaimed_vram_mib = reclaimed_vram.max(0);
             guard.last_reclaimed_ram_mib = reclaimed_ram.max(0);
             guard.last_results = results;
-            push_event(
-                &mut guard,
-                "release_completed",
-                format!(
-                    "state={} reclaimed_vram_mib={} reclaimed_ram_mib={}",
-                    guard.state, guard.last_reclaimed_vram_mib, guard.last_reclaimed_ram_mib
-                ),
+            let detail = format!(
+                "state={} reclaimed_vram_mib={} reclaimed_ram_mib={}",
+                guard.state, guard.last_reclaimed_vram_mib, guard.last_reclaimed_ram_mib
             );
+            push_event(&mut guard, "release_completed", detail);
             let _ = persist_state_atomic(&self.state_file, &guard);
         }
 
