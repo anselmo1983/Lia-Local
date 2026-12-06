@@ -457,7 +457,11 @@ mod tests {
     fn test_ttl_cache_hit_and_invalidation() {
         let gov = PerformanceGovernor::new();
         assert!(gov.cache_get("fed_status").is_none());
-        gov.cache_set("fed_status", json!({"online": true}), Duration::from_secs(10));
+        gov.cache_set(
+            "fed_status",
+            json!({"online": true}),
+            Duration::from_secs(10),
+        );
         assert_eq!(gov.cache_get("fed_status"), Some(json!({"online": true})));
         gov.cache_invalidate("fed_status");
         assert!(gov.cache_get("fed_status").is_none());
