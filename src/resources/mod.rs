@@ -292,7 +292,11 @@ impl ResourceController {
                 bail!("Resource release already in progress ({})", guard.state);
             }
             guard.state = ResourceState::Draining;
-            push_event(&mut guard, "draining_started", "Waiting for active requests");
+            push_event(
+                &mut guard,
+                "draining_started",
+                "Waiting for active requests",
+            );
         }
 
         let deadline = Instant::now() + Duration::from_millis(drain_timeout_ms.min(30_000));
@@ -313,7 +317,11 @@ impl ResourceController {
         {
             let mut guard = self.inner.lock();
             guard.state = ResourceState::Unloading;
-            push_event(&mut guard, "unloading_started", "Unloading managed runtimes");
+            push_event(
+                &mut guard,
+                "unloading_started",
+                "Unloading managed runtimes",
+            );
         }
 
         let (ollama_res, poly_res, llama_res) = tokio::join!(
@@ -401,7 +409,11 @@ impl ResourceController {
             let mut guard = self.inner.lock();
             if guard.state == ResourceState::Released {
                 guard.state = ResourceState::StudioReserved;
-                push_event(&mut guard, "studio_reserved", "GPU reserved for Studio Mode");
+                push_event(
+                    &mut guard,
+                    "studio_reserved",
+                    "GPU reserved for Studio Mode",
+                );
                 let _ = persist_state_atomic(&self.state_file, &guard);
             }
         }
@@ -544,7 +556,12 @@ impl ResourceController {
             .map(|arr| {
                 arr.iter()
                     .filter(|m| m["status"].as_str() == Some("loaded"))
-                    .filter_map(|m| m["name"].as_str().or(m["id"].as_str()).map(|s| s.to_string()))
+                    .filter_map(|m| {
+                        m["name"]
+                            .as_str()
+                            .or(m["id"].as_str())
+                            .map(|s| s.to_string())
+                    })
                     .collect()
             })
             .unwrap_or_default();
