@@ -74,6 +74,7 @@ struct Server {
     roles: Vec<Role>,
     rags: Vec<String>,
     session_token: String,
+    resources: crate::resources::ResourceController,
 }
 
 impl Server {
@@ -118,12 +119,14 @@ impl Server {
                     uuid::Uuid::new_v4().simple()
                 )
             });
+        let resources = crate::resources::ResourceController::new(&Config::config_dir());
         Self {
             config,
             models,
             roles: Config::all_roles(),
             rags: Config::list_rags(),
             session_token,
+            resources,
         }
     }
 
@@ -170,7 +173,8 @@ impl Server {
 
         let is_protected_route = path == "/v1/sessions"
             || path.starts_with("/v1/sessions/")
-            || path.starts_with("/v1/federation/");
+            || path.starts_with("/v1/federation/")
+            || path.starts_with("/v1/resources/");
 
         if method == Method::OPTIONS {
             let mut res = Response::default();
@@ -216,12 +220,22 @@ impl Server {
                 self.federation_revoke_api(req, &mut status).await
             } else if path == "/v1/federation/sync" && method == Method::POST {
                 self.federation_sync_api().await
+            } else if path == "/v1/resources/status" && method == Method::GET {
+                self.resources_status_api().await
+            } else if path == "/v1/resources/release" && method == Method::POST {
+                self.resources_release_api(req).await
+            } else if path == "/v1/resources/reserve" && method == Method::POST {
+                self.resources_reserve_api(req).await
+            } else if path == "/v1/resources/resume" && method == Method::POST {
+                self.resources_resume_api().await
+            } else if path == "/v1/resources/events" && method == Method::GET {
+                self.resources_events_api().await
             } else {
                 status = StatusCode::NOT_FOUND;
                 Err(anyhow!("Not Found"))
             }
         } else if path == "/v1/chat/completions" {
-            self.chat_completions(req).await
+            self.chat_completions(req, &mut status).await
         } else if path == "/v1/embeddings" {
             self.embeddings(req).await
         } else if path == "/v1/rerank" {
@@ -876,7 +890,118 @@ impl Server {
         Ok(res)
     }
 
-    async fn chat_completions(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
+    async fn resources_status_api(&self) -> Result<AppResponse> {
+        let snap = self.resources.status().await;
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&snap)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn resources_release_api(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = if req_body.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&req_body)
+                .map_err(|err| anyhow!("Invalid resources release json, {err}"))?
+        };
+        if let Some(idle_secs) = body.get("idle_unload_seconds") {
+            let val = idle_secs.as_u64();
+            self.resources.set_idle_unload_seconds(val)?;
+        }
+        let drain_ms = body["drain_timeout_ms"].as_u64().unwrap_or(10_000);
+        info!("AUDIT resource_release requested drain_timeout_ms={drain_ms}");
+        let snap = self.resources.release_resources(drain_ms).await?;
+        info!(
+            "AUDIT resource_release completed state={} reclaimed_vram_mib={}",
+            snap.state, snap.last_reclaimed_vram_mib
+        );
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&snap)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn resources_reserve_api(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = if req_body.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&req_body)
+                .map_err(|err| anyhow!("Invalid resources reserve json, {err}"))?
+        };
+        let owner = body["owner"].as_str().unwrap_or("lia-studio");
+        let reason = body["reason"].as_str().unwrap_or("studio_mode");
+        let job_id = body["job_id"].as_str().map(|s| s.to_string());
+        let drain_ms = body["drain_timeout_ms"].as_u64().unwrap_or(10_000);
+        info!("AUDIT resource_reserve owner={owner} reason={reason}");
+        let snap = self
+            .resources
+            .reserve_studio(owner, reason, job_id, drain_ms)
+            .await?;
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&snap)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn resources_resume_api(&self) -> Result<AppResponse> {
+        info!("AUDIT resource_resume requested");
+        let snap = self.resources.resume_ai().await?;
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&snap)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn resources_events_api(&self) -> Result<AppResponse> {
+        let snap = self.resources.status().await;
+        let events = self.resources.recent_events();
+        let mut payload = String::new();
+        payload.push_str(&format!(
+            "event: status\ndata: {}\n\n",
+            serde_json::to_string(&snap)?
+        ));
+        for ev in events {
+            payload.push_str(&format!(
+                "event: audit\ndata: {}\n\n",
+                serde_json::to_string(&ev)?
+            ));
+        }
+        let res = Response::builder()
+            .header("Content-Type", "text/event-stream; charset=utf-8")
+            .header("Cache-Control", "no-store")
+            .body(Full::new(Bytes::from(payload)).boxed())?;
+        Ok(res)
+    }
+
+    async fn chat_completions(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let _admission = match self.resources.try_admit_inference() {
+            Ok(guard) => guard,
+            Err((res_state, msg)) => {
+                *status = StatusCode::SERVICE_UNAVAILABLE;
+                let err_body = json!({
+                    "error": {
+                        "code": if res_state == crate::resources::ResourceState::StudioReserved {
+                            "GPU_STUDIO_RESERVED"
+                        } else {
+                            "GPU_ADMISSION_BLOCKED"
+                        },
+                        "state": res_state,
+                        "message": msg,
+                    }
+                });
+                let res = Response::builder()
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .body(Full::new(Bytes::from(err_body.to_string())).boxed())?;
+                return Ok(res);
+            }
+        };
         let req_body = req.collect().await?.to_bytes();
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;

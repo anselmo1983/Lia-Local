@@ -42,6 +42,18 @@ pub struct Cli {
     /// Federation profile identity for scoped cognitive memory
     #[clap(long, value_name = "PROFILE")]
     pub profile: Option<String>,
+    /// Show GPU & RAM resource controller status (JSON)
+    #[clap(long)]
+    pub resources_status: bool,
+    /// Release GPU & RAM held by managed inference runtimes
+    #[clap(long)]
+    pub resources_release: bool,
+    /// Reserve GPU for LIA Studio (Studio Mode) and release managed inference runtimes
+    #[clap(long)]
+    pub resources_reserve: bool,
+    /// Clear Studio Mode reservation and resume local AI admission
+    #[clap(long)]
+    pub resources_resume: bool,
     /// Rebuild the RAG to sync document changes
     #[clap(long)]
     pub rebuild_rag: bool,

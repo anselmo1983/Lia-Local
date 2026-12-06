@@ -6,6 +6,7 @@ mod function;
 mod rag;
 mod render;
 mod repl;
+mod resources;
 mod serve;
 #[macro_use]
 mod utils;
@@ -51,7 +52,11 @@ async fn main() -> Result<()> {
         || cli.list_agents
         || cli.list_rags
         || cli.list_macros
-        || cli.list_sessions;
+        || cli.list_sessions
+        || cli.resources_status
+        || cli.resources_release
+        || cli.resources_reserve
+        || cli.resources_resume;
     setup_logger(working_mode.is_serve())?;
     let config = Arc::new(RwLock::new(Config::init(working_mode, info_flag).await?));
     if let Err(err) = run(config, cli, text).await {
@@ -145,6 +150,25 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
     }
     if let Some(profile) = &cli.profile {
         config.write().federation_profile = Some(profile.clone());
+    }
+    if cli.resources_status
+        || cli.resources_release
+        || cli.resources_reserve
+        || cli.resources_resume
+    {
+        let ctrl = crate::resources::ResourceController::new(&Config::config_dir());
+        let snap = if cli.resources_reserve {
+            ctrl.reserve_studio("cli", "cli_studio_mode", None, 10_000)
+                .await?
+        } else if cli.resources_release {
+            ctrl.release_resources(10_000).await?
+        } else if cli.resources_resume {
+            ctrl.resume_ai().await?
+        } else {
+            ctrl.status().await
+        };
+        println!("{}", serde_json::to_string_pretty(&snap)?);
+        return Ok(());
     }
     {
         let cfg = config.read();

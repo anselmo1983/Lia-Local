@@ -2538,6 +2538,57 @@
 
           <div class="inspector-divider"></div>
 
+          <div class="control" aria-label="Resource Control Center">
+            <label>
+              <span>GPU &amp; RAM Resources</span>
+              <span class="control-hint" x-text="resourceStatus.state || 'AVAILABLE'"></span>
+            </label>
+            <div style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); line-height: 1.5; margin-bottom: 6px;">
+              <div x-show="resourceStatus.telemetry?.vram_total_mib">
+                VRAM: <span x-text="resourceStatus.telemetry?.vram_used_mib"></span> / <span x-text="resourceStatus.telemetry?.vram_total_mib"></span> MiB
+                (<span x-text="resourceStatus.telemetry?.vram_free_mib"></span> free)
+              </div>
+              <div x-show="resourceStatus.telemetry?.ram_total_mib">
+                RAM avail: <span x-text="resourceStatus.telemetry?.ram_available_mib"></span> / <span x-text="resourceStatus.telemetry?.ram_total_mib"></span> MiB
+                · AI PSS: <span x-text="resourceStatus.telemetry?.inference_pss_mib || 0"></span> MiB
+              </div>
+              <div>
+                Active reqs: <span x-text="resourceStatus.active_requests || 0"></span>
+                · Resident: <span x-text="(resourceStatus.telemetry?.resident_models || []).length"></span>
+              </div>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px;">
+              <button type="button" class="btn-secondary" :disabled="resourceBusy" @click="triggerResourceAction('release')" style="font-size: 11px; padding: 6px 8px;">
+                <span x-text="resourceBusy ? 'Working…' : 'Release GPU & RAM'"></span>
+              </button>
+              <button type="button" class="btn-secondary" :disabled="resourceBusy" @click="triggerResourceAction('reserve')" style="font-size: 11px; padding: 6px 8px;">
+                Studio Mode
+              </button>
+            </div>
+            <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 6px;">
+              <button type="button" class="btn-secondary" :disabled="resourceBusy" @click="triggerResourceAction('resume')" style="font-size: 11px; padding: 5px 8px; flex: 1;">
+                Resume AI
+              </button>
+              <select aria-label="Idle unload policy" x-model.number="resourceIdlePolicy" style="font-size: 11px; padding: 4px 6px; width: auto;">
+                <option :value="0">Idle: Off</option>
+                <option :value="300">Idle: 5m</option>
+                <option :value="600">Idle: 10m</option>
+                <option :value="1800">Idle: 30m</option>
+              </select>
+            </div>
+            <template x-if="(resourceStatus.last_results || []).length > 0">
+              <div style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 4px;">
+                <template x-for="r in resourceStatus.last_results" :key="r.runtime">
+                  <div>
+                    <span x-text="r.runtime"></span>: <strong x-text="r.status"></strong>
+                  </div>
+                </template>
+              </div>
+            </template>
+          </div>
+
+          <div class="inspector-divider"></div>
+
           <div class="control">
             <label for="max_output_tokens">
               <span>Max Output Tokens</span>
@@ -2620,6 +2671,7 @@
     const SESSIONS_API = API_BASE + "/sessions";
     const FEDERATION_STATUS_API = API_BASE + "/federation/status";
     const FEDERATION_CONTEXT_API = API_BASE + "/federation/context";
+    const RESOURCES_API = API_BASE + "/resources";
 
     document.addEventListener("alpine:init", () => {
       setupMarked();
@@ -2676,6 +2728,14 @@
           pendingSpool: 0,
           systemoneUrl: "",
         },
+        resourceStatus: {
+          state: "AVAILABLE",
+          active_requests: 0,
+          telemetry: {},
+          last_results: [],
+        },
+        resourceBusy: false,
+        resourceIdlePolicy: 300,
         theme: document.documentElement.getAttribute("data-theme") || "dark",
         sessionsRailOpen: window.innerWidth >= 1100,
         inspectorOpen: false,
@@ -2745,6 +2805,7 @@
             }).catch(() => { }),
             this.loadSessions(),
             this.loadFederationStatus(),
+            this.loadResourceStatus(),
           ]);
 
           if (modelsFailed) {
@@ -3143,6 +3204,50 @@
             }
           } catch {
             this.federationStatus.online = false;
+          }
+        },
+
+        async loadResourceStatus() {
+          try {
+            const res = await fetch(`${RESOURCES_API}/status`, { headers: getSessionHeaders() });
+            if (!res.ok) return;
+            const data = await res.json();
+            this.resourceStatus = data;
+            if (typeof data.idle_unload_seconds === "number") {
+              this.resourceIdlePolicy = data.idle_unload_seconds;
+            }
+          } catch { }
+        },
+
+        async triggerResourceAction(action) {
+          if (this.resourceBusy) return;
+          this.resourceBusy = true;
+          try {
+            const body = action === "reserve"
+              ? { owner: "lia-studio", reason: "ui_studio_mode" }
+              : action === "release"
+                ? { idle_unload_seconds: this.resourceIdlePolicy || null }
+                : {};
+            const res = await fetch(`${RESOURCES_API}/${action}`, {
+              method: "POST",
+              headers: getSessionHeaders(),
+              body: JSON.stringify(body),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              toast(`Resource ${action} failed: ${data?.error || res.status}`);
+              return;
+            }
+            this.resourceStatus = data;
+            if (data.state === "PARTIAL_RELEASE" || data.state === "ERROR") {
+              toast(`Resource ${action}: ${data.state} (check runtime results)`);
+            } else {
+              toast(`Resource state: ${data.state} (reclaimed ${data.last_reclaimed_vram_mib || 0} MiB VRAM)`);
+            }
+          } catch (err) {
+            toast(`Resource ${action} error`);
+          } finally {
+            this.resourceBusy = false;
           }
         },
 

@@ -31,7 +31,7 @@ use std::{env, process};
 
 const MENU_NAME: &str = "completion_menu";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 38]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 39]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Show this help guide", AssertState::pass()),
         ReplCommand::new(".info", "Show system info", AssertState::pass()),
@@ -143,6 +143,11 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 38]> = LazyLock::new(|| {
         ReplCommand::new(
             ".memorize",
             "Selectively memorize an authorized fact into CT112 (blocked for local-only sessions)",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".resources",
+            "Control GPU & RAM resources (status, release, reserve, resume)",
             AssertState::pass(),
         ),
         ReplCommand::new(
@@ -520,6 +525,20 @@ pub async fn run_repl_command(
                         println!("Usage: .memorize <authorized fact to federate via CT112>");
                     }
                 }
+            }
+            ".resources" => {
+                let ctrl = crate::resources::ResourceController::new(&Config::config_dir());
+                let sub = args.unwrap_or("status").trim();
+                let snap = match sub {
+                    "release" => ctrl.release_resources(10_000).await?,
+                    "reserve" | "studio" => {
+                        ctrl.reserve_studio("repl", "repl_studio_mode", None, 10_000)
+                            .await?
+                    }
+                    "resume" => ctrl.resume_ai().await?,
+                    _ => ctrl.status().await,
+                };
+                println!("{}", serde_json::to_string_pretty(&snap)?);
             }
             ".agent" => match split_first_arg(args) {
                 Some((agent_name, args)) => {
