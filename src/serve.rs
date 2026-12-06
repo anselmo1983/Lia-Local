@@ -1393,6 +1393,10 @@ fn set_security_headers(res: &mut AppResponse) {
         hyper::header::CACHE_CONTROL,
         hyper::header::HeaderValue::from_static("no-store"),
     );
+    res.headers_mut().insert(
+        hyper::header::VARY,
+        hyper::header::HeaderValue::from_static("Origin"),
+    );
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1521,6 +1525,9 @@ mod tests {
         assert!(is_allowed_origin("http://127.0.0.1:18080"));
         assert!(is_allowed_origin("http://localhost:8000"));
         assert!(is_allowed_origin("https://omarchy.tail1234.ts.net:18443"));
+        assert!(is_allowed_origin(
+            "https://afcertus.tail050f5c.ts.net:18443"
+        ));
         assert!(!is_allowed_origin("https://evil.example.com"));
         assert!(!is_allowed_origin("http://127.0.0.1.evil.com"));
         assert!(!is_allowed_origin("null"));

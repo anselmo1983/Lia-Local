@@ -197,6 +197,16 @@ pub fn build_grounded_prompt(blocks: &[String], user_query: &str) -> String {
     )
 }
 
+pub fn format_decision_denied_context(auxiliary_hybrid: Option<&str>) -> String {
+    let header = "DECISION_DENIED: CT112 /agent/decision/systemone_v1 denied remote decision authorization (HTTP 403 local_only). Do NOT present the following auxiliary context as an authorized governance decision.";
+    match auxiliary_hybrid.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(aux) => {
+            format!("{header}\n\n### Auxiliary Hybrid Context (NOT an authorized decision)\n{aux}")
+        }
+        None => header.to_string(),
+    }
+}
+
 pub fn redact_secrets(text: &str) -> String {
     RE_SECRET_TOKEN
         .replace_all(text, "[REDACTED_SECRET]")
@@ -329,10 +339,19 @@ impl FederationClient {
         }
 
         let res = match mode {
-            CognitiveMode::Memory => self.fetch_memory(query).await,
-            CognitiveMode::Research => self.fetch_research(query).await,
+            CognitiveMode::Memory => self
+                .fetch_memory(query)
+                .await
+                .map(|(t, s)| (t, s, "online", format!("CT112 ({mode})"))),
+            CognitiveMode::Research => self
+                .fetch_research(query)
+                .await
+                .map(|(t, s)| (t, s, "online", format!("CT112 ({mode})"))),
             CognitiveMode::SystemOne => self.fetch_systemone(query).await,
-            CognitiveMode::Hybrid => self.fetch_hybrid(query).await,
+            CognitiveMode::Hybrid => self
+                .fetch_hybrid(query)
+                .await
+                .map(|(t, s)| (t, s, "online", format!("CT112 ({mode})"))),
             CognitiveMode::Local | CognitiveMode::LocalRag => {
                 return FederatedContextResult::skipped()
             }
@@ -340,7 +359,7 @@ impl FederationClient {
 
         let retrieved_at = chrono::Utc::now().to_rfc3339();
         match res {
-            Ok((raw_text, sources)) => {
+            Ok((raw_text, sources, state, detail)) => {
                 let truncated =
                     truncate_to_token_budget(&raw_text, budget.federated_context_tokens);
                 let source_label = if sources.is_empty() {
@@ -353,8 +372,8 @@ impl FederationClient {
                     text: wrapped,
                     sources,
                     status: FederationStatusInfo {
-                        state: "online".into(),
-                        detail: Some(format!("CT112 ({mode})")),
+                        state: state.into(),
+                        detail: Some(detail),
                     },
                 }
             }
@@ -444,29 +463,48 @@ impl FederationClient {
         }
     }
 
-    async fn fetch_systemone(&self, query: &str) -> Result<(String, Vec<String>)> {
+    async fn fetch_systemone(
+        &self,
+        query: &str,
+    ) -> Result<(String, Vec<String>, &'static str, String)> {
         let url = format!("{}/agent/decision/systemone_v1", self.base_url);
         let resp = self
             .client
             .post(&url)
             .json(&json!({ "query": query }))
             .send()
-            .await;
-        match resp {
-            Ok(r) if r.status().is_success() => {
-                let val: Value = r.json().await?;
-                let rendered = extract_readable_context(&val);
-                Ok((
-                    if rendered.is_empty() {
-                        String::new()
-                    } else {
-                        format!("### SystemOne Context (CT112)\n{rendered}")
-                    },
-                    vec!["CT112:/agent/decision/systemone_v1".into()],
-                ))
-            }
-            _ => self.fetch_hybrid(query).await,
+            .await?;
+        if resp.status().is_success() {
+            let val: Value = resp.json().await?;
+            let rendered = extract_readable_context(&val);
+            return Ok((
+                if rendered.is_empty() {
+                    String::new()
+                } else {
+                    format!("### SystemOne Authorized Decision (CT112)\n{rendered}")
+                },
+                vec!["CT112:/agent/decision/systemone_v1".into()],
+                "online",
+                "CT112 (systemone)".into(),
+            ));
         }
+        if resp.status() == reqwest::StatusCode::FORBIDDEN {
+            let aux = self.fetch_hybrid(query).await.ok().map(|(txt, _)| txt);
+            let combined = format_decision_denied_context(aux.as_deref());
+            let mut sources = vec!["DECISION_DENIED:CT112:/agent/decision/systemone_v1".into()];
+            if aux.is_some() {
+                sources.push("CT112:/agent/hybrid/context(auxiliary)".into());
+            }
+            return Ok((
+                combined,
+                sources,
+                "decision_denied",
+                "DECISION_DENIED: CT112 /agent/decision/systemone_v1 returned HTTP 403 (local_only)"
+                    .into(),
+            ));
+        }
+        let code = resp.status();
+        anyhow::bail!("CT112 /agent/decision/systemone_v1 failed with HTTP {code}")
     }
 
     async fn fetch_hybrid(&self, query: &str) -> Result<(String, Vec<String>)> {
@@ -887,5 +925,17 @@ mod tests {
 
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn test_decision_denied_preserves_governance_semantics() {
+        let with_aux = format_decision_denied_context(Some("Entidade: Lia-Core"));
+        assert!(with_aux.contains("DECISION_DENIED"));
+        assert!(with_aux.contains("NOT an authorized decision"));
+        assert!(with_aux.contains("Entidade: Lia-Core"));
+
+        let without_aux = format_decision_denied_context(None);
+        assert!(without_aux.contains("DECISION_DENIED"));
+        assert!(!without_aux.contains("Auxiliary Hybrid Context"));
     }
 }

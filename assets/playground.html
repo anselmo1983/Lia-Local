@@ -3362,7 +3362,11 @@
                 });
                 if (fedRes.ok) {
                   const fedData = await fedRes.json();
-                  this.federationStatus.online = fedData?.status?.state === "online";
+                  const st = fedData?.status?.state;
+                  this.federationStatus.online = st === "online" || st === "decision_denied";
+                  if (st === "decision_denied") {
+                    toast("DECISION_DENIED (CT112 local_only): auxiliary context only");
+                  }
                   if (fedData?.context) {
                     fedContext = fedData.context;
                   }
