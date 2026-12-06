@@ -376,6 +376,15 @@ pub enum IngestOutcome {
     Spooled,
 }
 
+pub struct MemorizeRequest<'a> {
+    pub session_name: &'a str,
+    pub fact: &'a str,
+    pub kind: &'a str,
+    pub scope: MemoryScope,
+    pub local_only: bool,
+    pub identity: &'a FederationIdentity,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RevokeOutcome {
     Revoked,
@@ -728,13 +737,16 @@ impl FederationClient {
     pub async fn memorize_fact(
         &self,
         spool_path: &Path,
-        session_name: &str,
-        fact: &str,
-        kind: &str,
-        scope: MemoryScope,
-        local_only: bool,
-        identity: &FederationIdentity,
+        req: MemorizeRequest<'_>,
     ) -> (IngestOutcome, String) {
+        let MemorizeRequest {
+            session_name,
+            fact,
+            kind,
+            scope,
+            local_only,
+            identity,
+        } = req;
         if local_only || scope == MemoryScope::PrivateLocal {
             return (IngestOutcome::BlockedLocalOnly, String::new());
         }
@@ -843,12 +855,14 @@ impl FederationClient {
         let (outcome, _) = self
             .memorize_fact(
                 spool_path,
-                session_name,
-                summary,
-                "episode_summary",
-                MemoryScope::Collective,
-                local_only,
-                &identity,
+                MemorizeRequest {
+                    session_name,
+                    fact: summary,
+                    kind: "episode_summary",
+                    scope: MemoryScope::Collective,
+                    local_only,
+                    identity: &identity,
+                },
             )
             .await;
         outcome

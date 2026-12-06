@@ -741,12 +741,14 @@ impl Server {
         let (outcome, idempotency_key) = fed
             .memorize_fact(
                 &spool_path,
-                session_name,
-                fact,
-                kind,
-                scope,
-                local_only,
-                &identity,
+                crate::federation::MemorizeRequest {
+                    session_name,
+                    fact,
+                    kind,
+                    scope,
+                    local_only,
+                    identity: &identity,
+                },
             )
             .await;
         let outcome_str = match outcome {

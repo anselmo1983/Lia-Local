@@ -503,12 +503,14 @@ pub async fn run_repl_command(
                     let (outcome, key) = fed
                         .memorize_fact(
                             &spool_path,
-                            &session_name,
-                            fact,
-                            "fact",
-                            crate::federation::MemoryScope::Collective,
-                            local_only,
-                            &identity,
+                            crate::federation::MemorizeRequest {
+                                session_name: &session_name,
+                                fact,
+                                kind: "fact",
+                                scope: crate::federation::MemoryScope::Collective,
+                                local_only,
+                                identity: &identity,
+                            },
                         )
                         .await;
                     println!("✓ Memorize outcome: {outcome:?} (key={key})");
