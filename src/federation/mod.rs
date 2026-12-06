@@ -1096,11 +1096,7 @@ impl FederationClient {
         let tools_url = format!("{}/skills/tools", self.base_url);
 
         let reg_fut = self
-            .apply_identity_headers(
-                self.client.get(&reg_url),
-                identity,
-                MemoryScope::Collective,
-            )
+            .apply_identity_headers(self.client.get(&reg_url), identity, MemoryScope::Collective)
             .send();
         let skills_fut = self
             .apply_identity_headers(
@@ -1158,10 +1154,7 @@ impl FederationClient {
                             skills.push(DiscoveredSkill {
                                 id: id.clone(),
                                 name: item["name"].as_str().unwrap_or(id).to_string(),
-                                description: item["description"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .to_string(),
+                                description: item["description"].as_str().unwrap_or("").to_string(),
                                 category: item["category"]
                                     .as_str()
                                     .unwrap_or("general")
@@ -1184,10 +1177,7 @@ impl FederationClient {
                         for (id, item) in map {
                             tools.push(DiscoveredTool {
                                 id: id.clone(),
-                                description: item["description"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .to_string(),
+                                description: item["description"].as_str().unwrap_or("").to_string(),
                             });
                         }
                         tools.sort_by(|a, b| a.id.cmp(&b.id));
