@@ -39,6 +39,9 @@ pub struct Cli {
     /// Keep current session strictly local (do not ingest summary into CT112)
     #[clap(long)]
     pub local_only: bool,
+    /// Federation profile identity for scoped cognitive memory
+    #[clap(long, value_name = "PROFILE")]
+    pub profile: Option<String>,
     /// Rebuild the RAG to sync document changes
     #[clap(long)]
     pub rebuild_rag: bool,

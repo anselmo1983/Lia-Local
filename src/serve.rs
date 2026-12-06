@@ -210,6 +210,12 @@ impl Server {
                 self.federation_status_api().await
             } else if path == "/v1/federation/context" && method == Method::POST {
                 self.federation_context_api(req).await
+            } else if path == "/v1/federation/memorize" && method == Method::POST {
+                self.federation_memorize_api(req, &mut status).await
+            } else if path == "/v1/federation/revoke" && method == Method::POST {
+                self.federation_revoke_api(req, &mut status).await
+            } else if path == "/v1/federation/sync" && method == Method::POST {
+                self.federation_sync_api().await
             } else {
                 status = StatusCode::NOT_FOUND;
                 Err(anyhow!("Not Found"))
@@ -633,6 +639,17 @@ impl Server {
         let model_id = body["model"].as_str().unwrap_or(DEFAULT_MODEL_NAME);
         let history_tokens_used = body["history_tokens_used"].as_u64().unwrap_or(0) as usize;
         let requested_max_output = body["max_output_tokens"].as_u64().map(|v| v as usize);
+        let profile_id = body["profile_id"]
+            .as_str()
+            .or(self.config.federation_profile.as_deref());
+        let namespace = body["namespace"]
+            .as_str()
+            .or(self.config.federation_namespace.as_deref());
+        let scope = body["scope"]
+            .as_str()
+            .map(|s| s.parse::<crate::federation::MemoryScope>())
+            .transpose()?
+            .unwrap_or(crate::federation::MemoryScope::Collective);
 
         let mode = mode_str.parse::<crate::federation::CognitiveMode>()?;
         let active_model = if model_id == DEFAULT_MODEL_NAME {
@@ -654,10 +671,16 @@ impl Server {
             max_output_tokens,
             history_tokens_used,
         );
+        let identity = crate::federation::FederationIdentity::from_config(profile_id, namespace);
         let fed = self.config.federation_client()?;
-        let result = fed.fetch_context(mode, query, &budget).await;
+        let result = fed
+            .fetch_context_with_identity(mode, query, &budget, &identity, scope)
+            .await;
         let data = json!({
             "mode": mode.as_str(),
+            "scope": scope.as_str(),
+            "profile_id": identity.profile_id,
+            "namespace": identity.namespace,
             "context": result.text,
             "sources": result.sources,
             "status": result.status,
@@ -668,6 +691,159 @@ impl Server {
                 "local_rag_tokens": budget.local_rag_tokens,
                 "federated_context_tokens": budget.federated_context_tokens,
             }
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn federation_memorize_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid memorize json, {err}"))?;
+        let local_only = body["local_only"].as_bool().unwrap_or(false);
+        let scope = body["scope"]
+            .as_str()
+            .unwrap_or("collective")
+            .parse::<crate::federation::MemoryScope>()?;
+        if local_only || scope == crate::federation::MemoryScope::PrivateLocal {
+            *status = StatusCode::FORBIDDEN;
+            let blocked = json!({
+                "outcome": "blocked_local_only",
+                "error": "LOCAL_ONLY_BLOCKED",
+                "message": "Private/local-only sessions are strictly forbidden from federated ingestion",
+            });
+            let res = Response::builder()
+                .header("Content-Type", "application/json; charset=utf-8")
+                .body(Full::new(Bytes::from(blocked.to_string())).boxed())?;
+            return Ok(res);
+        }
+        let fact = body["text"]
+            .as_str()
+            .or_else(|| body["fact"].as_str())
+            .unwrap_or("");
+        let kind = body["kind"].as_str().unwrap_or("fact");
+        let session_name = body["session"].as_str().unwrap_or("web");
+        let profile_id = body["profile_id"]
+            .as_str()
+            .or(self.config.federation_profile.as_deref());
+        let namespace = body["namespace"]
+            .as_str()
+            .or(self.config.federation_namespace.as_deref());
+        let identity = crate::federation::FederationIdentity::from_config(profile_id, namespace);
+        let fed = self.config.federation_client()?;
+        let spool_path = self.config.spool_file();
+        let (outcome, idempotency_key) = fed
+            .memorize_fact(
+                &spool_path,
+                session_name,
+                fact,
+                kind,
+                scope,
+                local_only,
+                &identity,
+            )
+            .await;
+        let outcome_str = match outcome {
+            crate::federation::IngestOutcome::Sent => "sent",
+            crate::federation::IngestOutcome::Spooled => "spooled",
+            crate::federation::IngestOutcome::Denied => {
+                *status = StatusCode::FORBIDDEN;
+                "denied"
+            }
+            crate::federation::IngestOutcome::BlockedLocalOnly => {
+                *status = StatusCode::FORBIDDEN;
+                "blocked_local_only"
+            }
+            crate::federation::IngestOutcome::Skipped => "skipped",
+        };
+        let data = json!({
+            "outcome": outcome_str,
+            "idempotency_key": idempotency_key,
+            "scope": scope.as_str(),
+            "profile_id": identity.profile_id,
+            "namespace": identity.namespace,
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn federation_revoke_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = req.collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid revoke json, {err}"))?;
+        let key = body["idempotency_key"].as_str().unwrap_or("");
+        let reason = body["reason"].as_str().unwrap_or("revoked_by_user");
+        let scope = body["scope"]
+            .as_str()
+            .unwrap_or("collective")
+            .parse::<crate::federation::MemoryScope>()?;
+        let profile_id = body["profile_id"]
+            .as_str()
+            .or(self.config.federation_profile.as_deref());
+        let namespace = body["namespace"]
+            .as_str()
+            .or(self.config.federation_namespace.as_deref());
+        let identity = crate::federation::FederationIdentity::from_config(profile_id, namespace);
+        let fed = self.config.federation_client()?;
+        let spool_path = self.config.spool_file();
+        let outcome = fed
+            .revoke_fact(&spool_path, key, reason, scope, &identity)
+            .await;
+        let outcome_str = match outcome {
+            crate::federation::RevokeOutcome::Revoked => "revoked",
+            crate::federation::RevokeOutcome::Spooled => "spooled",
+            crate::federation::RevokeOutcome::Denied => {
+                *status = StatusCode::FORBIDDEN;
+                "denied"
+            }
+            crate::federation::RevokeOutcome::UnsupportedByAuthority => {
+                *status = StatusCode::NOT_IMPLEMENTED;
+                "unsupported_by_authority"
+            }
+        };
+        let data = json!({
+            "outcome": outcome_str,
+            "idempotency_key": key,
+            "scope": scope.as_str(),
+            "profile_id": identity.profile_id,
+            "namespace": identity.namespace,
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(data.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn federation_sync_api(&self) -> Result<AppResponse> {
+        let spool_path = self.config.spool_file();
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let fed = self.config.federation_client()?;
+        let drained = fed
+            .drain_spool_with_identity(&spool_path, &identity)
+            .await;
+        let remaining_spool = std::fs::read_to_string(&spool_path)
+            .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count())
+            .unwrap_or(0);
+        let online = fed.health_check().await;
+        let data = json!({
+            "drained": drained,
+            "remaining_spool": remaining_spool,
+            "online": online,
         });
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")

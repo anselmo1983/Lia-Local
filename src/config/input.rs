@@ -196,7 +196,7 @@ impl Input {
         if self.text.is_empty() {
             return Ok(());
         }
-        let (rag, mode, fed_res, session_local_only, history_tokens_used) = {
+        let (rag, mode, fed_res, session_local_only, history_tokens_used, identity) = {
             let cfg = self.config.read();
             let local_only = cfg
                 .session
@@ -204,12 +204,17 @@ impl Input {
                 .map(|s| s.local_only())
                 .unwrap_or(false);
             let hist_tokens = cfg.session.as_ref().map(|s| s.tokens()).unwrap_or(0);
+            let id = crate::federation::FederationIdentity::from_config(
+                cfg.federation_profile.as_deref(),
+                cfg.federation_namespace.as_deref(),
+            );
             (
                 cfg.rag.clone(),
                 cfg.cognitive_mode(),
                 cfg.federation_client(),
                 local_only,
                 hist_tokens,
+                id,
             )
         };
         let model = self.role().model();
@@ -242,12 +247,21 @@ impl Input {
 
         if !session_local_only && mode.uses_federation() {
             if let Ok(fed) = fed_res {
-                let res = fed.fetch_context(mode, &self.text, &budget).await;
+                let res = fed
+                    .fetch_context_with_identity(
+                        mode,
+                        &self.text,
+                        &budget,
+                        &identity,
+                        crate::federation::MemoryScope::Collective,
+                    )
+                    .await;
                 if !res.text.is_empty() {
                     context_blocks.push(res.text);
-                } else if res.status.state == "offline" {
+                } else if res.status.state == "offline" || res.status.state == "access_denied" {
                     warn!(
-                        "Cognitive federation offline ({}); degrading to local context",
+                        "Cognitive federation state '{}' ({}); continuing with local context",
+                        res.status.state,
                         res.status.detail.unwrap_or_default()
                     );
                 }

@@ -31,7 +31,7 @@ use std::{env, process};
 
 const MENU_NAME: &str = "completion_menu";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 37]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 38]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Show this help guide", AssertState::pass()),
         ReplCommand::new(".info", "Show system info", AssertState::pass()),
@@ -138,6 +138,11 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 37]> = LazyLock::new(|| {
         ReplCommand::new(
             ".mode",
             "Switch cognitive mode (local, local-rag, memory, research, systemone, hybrid)",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".memorize",
+            "Selectively memorize an authorized fact into CT112 (blocked for local-only sessions)",
             AssertState::pass(),
         ),
         ReplCommand::new(
@@ -470,6 +475,46 @@ pub async fn run_repl_command(
                         "Current cognitive mode: {current}\nAvailable: {}",
                         all.join(", ")
                     );
+                }
+            },
+            ".memorize" => match args {
+                Some(fact) => {
+                    let (local_only, session_name, fed, spool_path, identity) = {
+                        let cfg = config.read();
+                        let lo = cfg
+                            .session
+                            .as_ref()
+                            .map(|s| s.local_only())
+                            .unwrap_or(false);
+                        let sname = cfg
+                            .session
+                            .as_ref()
+                            .map(|s| s.name().to_string())
+                            .unwrap_or_else(|| "repl".to_string());
+                        let id = crate::federation::FederationIdentity::from_config(
+                            cfg.federation_profile.as_deref(),
+                            cfg.federation_namespace.as_deref(),
+                        );
+                        (lo, sname, cfg.federation_client()?, cfg.spool_file(), id)
+                    };
+                    if local_only {
+                        bail!("LOCAL_ONLY_BLOCKED: cannot memorize facts from a local-only session");
+                    }
+                    let (outcome, key) = fed
+                        .memorize_fact(
+                            &spool_path,
+                            &session_name,
+                            fact,
+                            "fact",
+                            crate::federation::MemoryScope::Collective,
+                            local_only,
+                            &identity,
+                        )
+                        .await;
+                    println!("✓ Memorize outcome: {outcome:?} (key={key})");
+                }
+                None => {
+                    println!("Usage: .memorize <authorized fact to federate via CT112>");
                 }
             },
             ".agent" => match split_first_arg(args) {

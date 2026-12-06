@@ -141,6 +141,10 @@ pub struct Config {
     pub federation_timeout_ms: Option<u64>,
     #[serde(default)]
     pub federation_auto_ingest: bool,
+    #[serde(default)]
+    pub federation_profile: Option<String>,
+    #[serde(default)]
+    pub federation_namespace: Option<String>,
 
     #[serde(default)]
     pub document_loaders: HashMap<String, String>,
@@ -222,6 +226,8 @@ impl Default for Config {
             systemone_url: None,
             federation_timeout_ms: None,
             federation_auto_ingest: false,
+            federation_profile: None,
+            federation_namespace: None,
 
             document_loaders: Default::default(),
 

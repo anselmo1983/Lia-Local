@@ -143,6 +143,9 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
     if cli.local_only {
         config.write().set_session_local_only(true);
     }
+    if let Some(profile) = &cli.profile {
+        config.write().federation_profile = Some(profile.clone());
+    }
     {
         let cfg = config.read();
         if let Ok(fed) = cfg.federation_client() {

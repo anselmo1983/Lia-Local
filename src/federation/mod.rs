@@ -262,13 +262,100 @@ impl FederatedContextResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MemoryScope {
+    #[default]
+    PrivateLocal,
+    Profile,
+    Collective,
+}
+
+impl MemoryScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::PrivateLocal => "private-local",
+            Self::Profile => "profile",
+            Self::Collective => "collective",
+        }
+    }
+}
+
+impl FromStr for MemoryScope {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "private-local" | "private" | "local" => Ok(Self::PrivateLocal),
+            "profile" | "profile-scoped" => Ok(Self::Profile),
+            "collective" | "shared" => Ok(Self::Collective),
+            other => anyhow::bail!(
+                "Invalid memory scope '{other}'. Expected: private-local, profile, collective"
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FederationIdentity {
+    pub node_id: String,
+    pub actor_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+}
+
+impl FederationIdentity {
+    pub fn from_config(profile_id: Option<&str>, namespace: Option<&str>) -> Self {
+        let node_id = std::env::var("LIA_NODE_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "omarchy-lia-local-ai".to_string());
+        let actor_id = std::env::var("LIA_ACTOR_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "lia-local-ai".to_string());
+        let resolved_profile = profile_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("LIA_PROFILE_ID")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
+        let resolved_ns = namespace
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("LIA_FEDERATION_NAMESPACE")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
+        Self {
+            node_id,
+            actor_id,
+            profile_id: resolved_profile,
+            namespace: resolved_ns,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingIngestItem {
     pub idempotency_key: String,
+    #[serde(default = "default_ingest_action")]
+    pub action: String,
     pub timestamp: String,
     pub session: String,
     pub source: String,
     pub kind: String,
+    #[serde(default)]
+    pub scope: MemoryScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
     pub text: String,
     #[serde(default)]
     pub attempts: u32,
@@ -276,11 +363,25 @@ pub struct PendingIngestItem {
     pub next_retry_at: i64,
 }
 
+fn default_ingest_action() -> String {
+    "upsert".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IngestOutcome {
     Skipped,
+    BlockedLocalOnly,
+    Denied,
     Sent,
     Spooled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevokeOutcome {
+    Revoked,
+    Spooled,
+    Denied,
+    UnsupportedByAuthority,
 }
 
 #[derive(Debug, Clone)]
@@ -334,24 +435,34 @@ impl FederationClient {
         query: &str,
         budget: &TokenBudget,
     ) -> FederatedContextResult {
-        if !should_fetch_federated_context(mode, query) || budget.federated_context_tokens == 0 {
+        let identity = FederationIdentity::from_config(None, None);
+        self.fetch_context_with_identity(mode, query, budget, &identity, MemoryScope::Collective)
+            .await
+    }
+
+    pub async fn fetch_context_with_identity(
+        &self,
+        mode: CognitiveMode,
+        query: &str,
+        budget: &TokenBudget,
+        identity: &FederationIdentity,
+        scope: MemoryScope,
+    ) -> FederatedContextResult {
+        if scope == MemoryScope::PrivateLocal
+            || !should_fetch_federated_context(mode, query)
+            || budget.federated_context_tokens == 0
+        {
             return FederatedContextResult::skipped();
         }
 
         let res = match mode {
-            CognitiveMode::Memory => self
-                .fetch_memory(query)
-                .await
-                .map(|(t, s)| (t, s, "online", format!("CT112 ({mode})"))),
+            CognitiveMode::Memory => self.fetch_memory(query, identity, scope).await,
             CognitiveMode::Research => self
                 .fetch_research(query)
                 .await
                 .map(|(t, s)| (t, s, "online", format!("CT112 ({mode})"))),
-            CognitiveMode::SystemOne => self.fetch_systemone(query).await,
-            CognitiveMode::Hybrid => self
-                .fetch_hybrid(query)
-                .await
-                .map(|(t, s)| (t, s, "online", format!("CT112 ({mode})"))),
+            CognitiveMode::SystemOne => self.fetch_systemone(query, identity, scope).await,
+            CognitiveMode::Hybrid => self.fetch_hybrid(query, identity, scope).await,
             CognitiveMode::Local | CognitiveMode::LocalRag => {
                 return FederatedContextResult::skipped()
             }
@@ -360,6 +471,16 @@ impl FederationClient {
         let retrieved_at = chrono::Utc::now().to_rfc3339();
         match res {
             Ok((raw_text, sources, state, detail)) => {
+                if state == "access_denied" {
+                    return FederatedContextResult {
+                        text: String::new(),
+                        sources,
+                        status: FederationStatusInfo {
+                            state: state.into(),
+                            detail: Some(detail),
+                        },
+                    };
+                }
                 let truncated =
                     truncate_to_token_budget(&raw_text, budget.federated_context_tokens);
                 let source_label = if sources.is_empty() {
@@ -384,57 +505,116 @@ impl FederationClient {
         }
     }
 
-    async fn fetch_memory(&self, query: &str) -> Result<(String, Vec<String>)> {
+    fn apply_identity_headers(
+        &self,
+        mut req: reqwest::RequestBuilder,
+        identity: &FederationIdentity,
+        scope: MemoryScope,
+    ) -> reqwest::RequestBuilder {
+        req = req
+            .header("X-LIA-Node-Id", &identity.node_id)
+            .header("X-LIA-Actor-Id", &identity.actor_id)
+            .header("X-LIA-Scope", scope.as_str());
+        if let Some(ref profile) = identity.profile_id {
+            req = req.header("X-LIA-Profile-Id", profile);
+        }
+        if let Some(ref ns) = identity.namespace {
+            req = req.header("X-LIA-Namespace", ns);
+        }
+        req
+    }
+
+    async fn fetch_memory(
+        &self,
+        query: &str,
+        identity: &FederationIdentity,
+        scope: MemoryScope,
+    ) -> Result<(String, Vec<String>, &'static str, String)> {
         let mem_url = format!("{}/agent/memory/search", self.base_url);
         let graph_url = format!("{}/agent/graph/query_context", self.base_url);
 
-        let mem_fut = async {
-            let resp = self
-                .client
-                .post(&mem_url)
-                .json(&json!({ "query": query, "limit": 6 }))
-                .send()
-                .await?
-                .error_for_status()?;
-            resp.json::<Value>().await.map_err(anyhow::Error::from)
-        };
+        let mut mem_body = json!({
+            "query": query,
+            "limit": 6,
+            "scope": scope.as_str(),
+        });
+        if let Some(ref p) = identity.profile_id {
+            mem_body["profile_id"] = json!(p);
+        }
+        if let Some(ref ns) = identity.namespace {
+            mem_body["namespace"] = json!(ns);
+        }
 
-        let graph_fut = async {
-            let resp = self
-                .client
-                .get(&graph_url)
-                .query(&[("query", query)])
-                .send()
-                .await?
-                .error_for_status()?;
-            resp.json::<Value>().await.map_err(anyhow::Error::from)
-        };
+        let mem_req = self.apply_identity_headers(
+            self.client.post(&mem_url).json(&mem_body),
+            identity,
+            scope,
+        );
+        let graph_req = self.apply_identity_headers(
+            self.client.get(&graph_url).query(&[("query", query)]),
+            identity,
+            scope,
+        );
 
-        let (mem_res, graph_res) = tokio::join!(mem_fut, graph_fut);
+        let (mem_resp, graph_resp) = tokio::join!(mem_req.send(), graph_req.send());
+
+        if let Ok(ref r) = mem_resp {
+            if r.status() == reqwest::StatusCode::FORBIDDEN
+                || r.status() == reqwest::StatusCode::UNAUTHORIZED
+            {
+                return Ok((
+                    String::new(),
+                    vec!["ACCESS_DENIED:CT112:/agent/memory/search".into()],
+                    "access_denied",
+                    format!(
+                        "ACCESS_DENIED: CT112 denied memory access (HTTP {})",
+                        r.status().as_u16()
+                    ),
+                ));
+            }
+        }
+
         let mut sections = vec![];
         let mut sources = vec![];
 
-        if let Ok(val) = mem_res {
-            let rendered = extract_readable_context(&val);
-            if !rendered.is_empty() {
-                sections.push(format!("### Semantic Memory (CT112 -> CT113)\n{rendered}"));
-                sources.push("CT112:/agent/memory/search".into());
+        let mem_ok = match mem_resp {
+            Ok(r) if r.status().is_success() => {
+                if let Ok(val) = r.json::<Value>().await {
+                    let rendered = extract_readable_context(&val);
+                    if !rendered.is_empty() {
+                        sections.push(format!("### Semantic Memory (CT112 -> CT113)\n{rendered}"));
+                        sources.push("CT112:/agent/memory/search".into());
+                    }
+                }
+                true
             }
-        } else if let Err(ref err) = mem_res {
-            if graph_res.is_err() {
-                return Err(anyhow::anyhow!("CT112 memory & graph search failed: {err}"));
+            _ => false,
+        };
+
+        let graph_ok = match graph_resp {
+            Ok(r) if r.status().is_success() => {
+                if let Ok(val) = r.json::<Value>().await {
+                    let rendered = extract_readable_context(&val);
+                    if !rendered.is_empty() {
+                        sections.push(format!("### Graph Context (CT112 -> CT113)\n{rendered}"));
+                        sources.push("CT112:/agent/graph/query_context".into());
+                    }
+                }
+                true
             }
+            _ => false,
+        };
+
+        if !mem_ok && !graph_ok {
+            anyhow::bail!("CT112 memory & graph search failed");
         }
 
-        if let Ok(val) = graph_res {
-            let rendered = extract_readable_context(&val);
-            if !rendered.is_empty() {
-                sections.push(format!("### Graph Context (CT112 -> CT113)\n{rendered}"));
-                sources.push("CT112:/agent/graph/query_context".into());
-            }
-        }
-
-        Ok((sections.join("\n\n"), sources))
+        Ok((
+            sections.join("\n\n"),
+            sources,
+            "online",
+            "CT112 (memory)".into(),
+        ))
     }
 
     async fn fetch_research(&self, query: &str) -> Result<(String, Vec<String>)> {
@@ -466,12 +646,16 @@ impl FederationClient {
     async fn fetch_systemone(
         &self,
         query: &str,
+        identity: &FederationIdentity,
+        scope: MemoryScope,
     ) -> Result<(String, Vec<String>, &'static str, String)> {
         let url = format!("{}/agent/decision/systemone_v1", self.base_url);
         let resp = self
-            .client
-            .post(&url)
-            .json(&json!({ "query": query }))
+            .apply_identity_headers(
+                self.client.post(&url).json(&json!({ "query": query })),
+                identity,
+                scope,
+            )
             .send()
             .await?;
         if resp.status().is_success() {
@@ -489,7 +673,12 @@ impl FederationClient {
             ));
         }
         if resp.status() == reqwest::StatusCode::FORBIDDEN {
-            let aux = self.fetch_hybrid(query).await.ok().map(|(txt, _)| txt);
+            let aux = self
+                .fetch_hybrid(query, identity, scope)
+                .await
+                .ok()
+                .filter(|(_, _, st, _)| *st == "online")
+                .map(|(txt, _, _, _)| txt);
             let combined = format_decision_denied_context(aux.as_deref());
             let mut sources = vec!["DECISION_DENIED:CT112:/agent/decision/systemone_v1".into()];
             if aux.is_some() {
@@ -507,25 +696,140 @@ impl FederationClient {
         anyhow::bail!("CT112 /agent/decision/systemone_v1 failed with HTTP {code}")
     }
 
-    async fn fetch_hybrid(&self, query: &str) -> Result<(String, Vec<String>)> {
+    async fn fetch_hybrid(
+        &self,
+        query: &str,
+        identity: &FederationIdentity,
+        scope: MemoryScope,
+    ) -> Result<(String, Vec<String>, &'static str, String)> {
         let url = format!("{}/agent/hybrid/context", self.base_url);
         let resp = self
-            .client
-            .get(&url)
-            .query(&[("query", query)])
+            .apply_identity_headers(
+                self.client.get(&url).query(&[("query", query)]),
+                identity,
+                scope,
+            )
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        if resp.status() == reqwest::StatusCode::FORBIDDEN
+            || resp.status() == reqwest::StatusCode::UNAUTHORIZED
+        {
+            return Ok((
+                String::new(),
+                vec!["ACCESS_DENIED:CT112:/agent/hybrid/context".into()],
+                "access_denied",
+                format!(
+                    "ACCESS_DENIED: CT112 denied hybrid context (HTTP {})",
+                    resp.status().as_u16()
+                ),
+            ));
+        }
+        let resp = resp.error_for_status()?;
         let val: Value = resp.json().await?;
         let rendered = extract_readable_context(&val);
         let sources = vec!["CT112:/agent/hybrid/context".into()];
-        if rendered.is_empty() {
-            Ok((String::new(), sources))
+        let body = if rendered.is_empty() {
+            String::new()
         } else {
-            Ok((
-                format!("### Hybrid Federated Context (CT112)\n{rendered}"),
-                sources,
-            ))
+            format!("### Hybrid Federated Context (CT112)\n{rendered}")
+        };
+        Ok((body, sources, "online", "CT112 (hybrid)".into()))
+    }
+
+    pub async fn memorize_fact(
+        &self,
+        spool_path: &Path,
+        session_name: &str,
+        fact: &str,
+        kind: &str,
+        scope: MemoryScope,
+        local_only: bool,
+        identity: &FederationIdentity,
+    ) -> (IngestOutcome, String) {
+        if local_only || scope == MemoryScope::PrivateLocal {
+            return (IngestOutcome::BlockedLocalOnly, String::new());
+        }
+        if scope == MemoryScope::Profile && identity.profile_id.is_none() {
+            return (IngestOutcome::Denied, String::new());
+        }
+        let sanitized = redact_secrets(fact.trim());
+        if sanitized.is_empty() {
+            return (IngestOutcome::Skipped, String::new());
+        }
+
+        let ns_part = identity.namespace.as_deref().unwrap_or("default");
+        let prof_part = identity.profile_id.as_deref().unwrap_or("none");
+        let idempotency_key = sha256_hex(&format!(
+            "{ns_part}|{}|{prof_part}|{kind}|{sanitized}",
+            scope.as_str()
+        ));
+        let item = PendingIngestItem {
+            idempotency_key: idempotency_key.clone(),
+            action: "upsert".to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            session: session_name.to_string(),
+            source: format!(
+                "{}:{}:session:{session_name}",
+                identity.node_id, identity.actor_id
+            ),
+            kind: kind.to_string(),
+            scope,
+            profile_id: identity.profile_id.clone(),
+            namespace: identity.namespace.clone(),
+            text: sanitized,
+            attempts: 0,
+            next_retry_at: 0,
+        };
+
+        match self.send_ingest_item(&item, identity).await {
+            Ok(()) => {
+                let _ = self.drain_spool_with_identity(spool_path, identity).await;
+                (IngestOutcome::Sent, idempotency_key)
+            }
+            Err(SendError::Denied) => (IngestOutcome::Denied, idempotency_key),
+            Err(SendError::Transient) => {
+                if let Err(err) = append_spool_item(spool_path, item) {
+                    warn!("Failed to append selective fact to offline spool: {err}");
+                }
+                (IngestOutcome::Spooled, idempotency_key)
+            }
+        }
+    }
+
+    pub async fn revoke_fact(
+        &self,
+        spool_path: &Path,
+        idempotency_key: &str,
+        reason: &str,
+        scope: MemoryScope,
+        identity: &FederationIdentity,
+    ) -> RevokeOutcome {
+        let key = idempotency_key.trim();
+        if key.is_empty() {
+            return RevokeOutcome::Denied;
+        }
+        let item = PendingIngestItem {
+            idempotency_key: key.to_string(),
+            action: "revoke".to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            session: "revocation".to_string(),
+            source: format!("{}:{}", identity.node_id, identity.actor_id),
+            kind: "revocation".to_string(),
+            scope,
+            profile_id: identity.profile_id.clone(),
+            namespace: identity.namespace.clone(),
+            text: redact_secrets(reason.trim()),
+            attempts: 0,
+            next_retry_at: 0,
+        };
+        match self.send_revoke_item(&item, identity).await {
+            Ok(()) => RevokeOutcome::Revoked,
+            Err(RevokeSendError::Denied) => RevokeOutcome::Denied,
+            Err(RevokeSendError::Unsupported) => RevokeOutcome::UnsupportedByAuthority,
+            Err(RevokeSendError::Transient) => {
+                let _ = append_spool_item(spool_path, item);
+                RevokeOutcome::Spooled
+            }
         }
     }
 
@@ -537,53 +841,127 @@ impl FederationClient {
         local_only: bool,
         auto_ingest_consented: bool,
     ) -> IngestOutcome {
-        if !auto_ingest_consented || local_only {
+        if !auto_ingest_consented {
             return IngestOutcome::Skipped;
         }
-        let sanitized = redact_secrets(summary.trim());
-        if session_name.is_empty() || session_name == "temp" || sanitized.is_empty() {
+        if local_only {
+            return IngestOutcome::BlockedLocalOnly;
+        }
+        if session_name.is_empty() || session_name == "temp" {
             return IngestOutcome::Skipped;
         }
+        let identity = FederationIdentity::from_config(None, None);
+        let (outcome, _) = self
+            .memorize_fact(
+                spool_path,
+                session_name,
+                summary,
+                "episode_summary",
+                MemoryScope::Collective,
+                local_only,
+                &identity,
+            )
+            .await;
+        outcome
+    }
 
-        let idempotency_key = sha256_hex(&format!("{session_name}|episode_summary|{sanitized}"));
-        let item = PendingIngestItem {
-            idempotency_key,
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            session: session_name.to_string(),
-            source: format!("lia-local-ai:session:{session_name}"),
-            kind: "episode_summary".to_string(),
-            text: sanitized,
-            attempts: 0,
-            next_retry_at: 0,
-        };
-
-        if self.send_ingest_item(&item).await.is_ok() {
-            let _ = self.drain_spool(spool_path).await;
-            IngestOutcome::Sent
-        } else {
-            if let Err(err) = append_spool_item(spool_path, item) {
-                warn!("Failed to append to offline ingest spool: {err}");
+    async fn send_ingest_item(
+        &self,
+        item: &PendingIngestItem,
+        identity: &FederationIdentity,
+    ) -> std::result::Result<(), SendError> {
+        let url = format!("{}/agent/memory/write3", self.base_url);
+        let mut payload = json!({
+            "text": item.text,
+            "source": item.source,
+            "kind": item.kind,
+            "scope": item.scope.as_str(),
+            "idempotency_key": item.idempotency_key,
+            "timestamp": item.timestamp,
+            "provenance": {
+                "node_id": identity.node_id,
+                "actor_id": identity.actor_id,
+                "session": item.session,
             }
-            IngestOutcome::Spooled
+        });
+        if let Some(ref p) = item.profile_id {
+            payload["profile_id"] = json!(p);
+        }
+        if let Some(ref ns) = item.namespace {
+            payload["namespace"] = json!(ns);
+        }
+        let req = self.apply_identity_headers(
+            self.client.post(&url).json(&payload),
+            identity,
+            item.scope,
+        );
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => Ok(()),
+            Ok(resp)
+                if resp.status() == reqwest::StatusCode::FORBIDDEN
+                    || resp.status() == reqwest::StatusCode::UNAUTHORIZED =>
+            {
+                Err(SendError::Denied)
+            }
+            _ => Err(SendError::Transient),
         }
     }
 
-    async fn send_ingest_item(&self, item: &PendingIngestItem) -> Result<()> {
-        let url = format!("{}/agent/memory/write3", self.base_url);
-        self.client
-            .post(&url)
-            .json(&json!({
-                "text": item.text,
-                "source": item.source,
-                "kind": item.kind,
-            }))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+    async fn send_revoke_item(
+        &self,
+        item: &PendingIngestItem,
+        identity: &FederationIdentity,
+    ) -> std::result::Result<(), RevokeSendError> {
+        let url = format!("{}/agent/memory/revoke", self.base_url);
+        let mut payload = json!({
+            "idempotency_key": item.idempotency_key,
+            "reason": item.text,
+            "scope": item.scope.as_str(),
+            "timestamp": item.timestamp,
+            "provenance": {
+                "node_id": identity.node_id,
+                "actor_id": identity.actor_id,
+            }
+        });
+        if let Some(ref p) = item.profile_id {
+            payload["profile_id"] = json!(p);
+        }
+        if let Some(ref ns) = item.namespace {
+            payload["namespace"] = json!(ns);
+        }
+        let req = self.apply_identity_headers(
+            self.client.post(&url).json(&payload),
+            identity,
+            item.scope,
+        );
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => Ok(()),
+            Ok(resp)
+                if resp.status() == reqwest::StatusCode::FORBIDDEN
+                    || resp.status() == reqwest::StatusCode::UNAUTHORIZED =>
+            {
+                Err(RevokeSendError::Denied)
+            }
+            Ok(resp)
+                if resp.status() == reqwest::StatusCode::NOT_FOUND
+                    || resp.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED =>
+            {
+                Err(RevokeSendError::Unsupported)
+            }
+            _ => Err(RevokeSendError::Transient),
+        }
     }
 
     pub async fn drain_spool(&self, spool_path: &Path) -> usize {
+        let identity = FederationIdentity::from_config(None, None);
+        self.drain_spool_with_identity(spool_path, &identity).await
+    }
+
+    pub async fn drain_spool_with_identity(
+        &self,
+        spool_path: &Path,
+        default_identity: &FederationIdentity,
+    ) -> usize {
         let _lock = match SpoolLock::acquire(spool_path) {
             Ok(l) => l,
             Err(_) => return 0,
@@ -603,7 +981,33 @@ impl FederationClient {
                 remaining.push(item);
                 continue;
             }
-            if self.send_ingest_item(&item).await.is_ok() {
+            let mut item_identity = default_identity.clone();
+            if item.profile_id.is_some() {
+                item_identity.profile_id = item.profile_id.clone();
+            }
+            if item.namespace.is_some() {
+                item_identity.namespace = item.namespace.clone();
+            }
+            let outcome_ok = if item.action == "revoke" {
+                match self.send_revoke_item(&item, &item_identity).await {
+                    Ok(()) => true,
+                    Err(RevokeSendError::Denied | RevokeSendError::Unsupported) => {
+                        changed = true;
+                        continue;
+                    }
+                    Err(RevokeSendError::Transient) => false,
+                }
+            } else {
+                match self.send_ingest_item(&item, &item_identity).await {
+                    Ok(()) => true,
+                    Err(SendError::Denied) => {
+                        changed = true;
+                        continue;
+                    }
+                    Err(SendError::Transient) => false,
+                }
+            };
+            if outcome_ok {
                 sent += 1;
                 changed = true;
             } else {
@@ -627,6 +1031,17 @@ impl FederationClient {
         }
         sent
     }
+}
+
+enum SendError {
+    Denied,
+    Transient,
+}
+
+enum RevokeSendError {
+    Denied,
+    Unsupported,
+    Transient,
 }
 
 pub fn default_spool_path(config_dir: &Path) -> PathBuf {
@@ -906,10 +1321,14 @@ mod tests {
 
         let item = PendingIngestItem {
             idempotency_key: String::new(),
+            action: "upsert".into(),
             timestamp: "2026-12-06T00:00:00Z".into(),
             session: "omarchy".into(),
             source: "lia-local-ai:session:omarchy".into(),
             kind: "episode_summary".into(),
+            scope: MemoryScope::Collective,
+            profile_id: Some("default".into()),
+            namespace: Some("staging".into()),
             text: "Decided CT112 gateway with token gho_1234567890abcdef1234".into(),
             attempts: 0,
             next_retry_at: 0,
