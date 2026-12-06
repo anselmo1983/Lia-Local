@@ -477,48 +477,50 @@ pub async fn run_repl_command(
                     );
                 }
             },
-            ".memorize" => match args {
-                Some(fact) => {
-                    let (local_only, session_name, fed, spool_path, identity) = {
-                        let cfg = config.read();
-                        let lo = cfg
-                            .session
-                            .as_ref()
-                            .map(|s| s.local_only())
-                            .unwrap_or(false);
-                        let sname = cfg
-                            .session
-                            .as_ref()
-                            .map(|s| s.name().to_string())
-                            .unwrap_or_else(|| "repl".to_string());
-                        let id = crate::federation::FederationIdentity::from_config(
-                            cfg.federation_profile.as_deref(),
-                            cfg.federation_namespace.as_deref(),
-                        );
-                        (lo, sname, cfg.federation_client()?, cfg.spool_file(), id)
-                    };
-                    if local_only {
-                        bail!("LOCAL_ONLY_BLOCKED: cannot memorize facts from a local-only session");
+            ".memorize" => {
+                match args {
+                    Some(fact) => {
+                        let (local_only, session_name, fed, spool_path, identity) = {
+                            let cfg = config.read();
+                            let lo = cfg
+                                .session
+                                .as_ref()
+                                .map(|s| s.local_only())
+                                .unwrap_or(false);
+                            let sname = cfg
+                                .session
+                                .as_ref()
+                                .map(|s| s.name().to_string())
+                                .unwrap_or_else(|| "repl".to_string());
+                            let id = crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            );
+                            (lo, sname, cfg.federation_client()?, cfg.spool_file(), id)
+                        };
+                        if local_only {
+                            bail!("LOCAL_ONLY_BLOCKED: cannot memorize facts from a local-only session");
+                        }
+                        let (outcome, key) = fed
+                            .memorize_fact(
+                                &spool_path,
+                                crate::federation::MemorizeRequest {
+                                    session_name: &session_name,
+                                    fact,
+                                    kind: "fact",
+                                    scope: crate::federation::MemoryScope::Collective,
+                                    local_only,
+                                    identity: &identity,
+                                },
+                            )
+                            .await;
+                        println!("✓ Memorize outcome: {outcome:?} (key={key})");
                     }
-                    let (outcome, key) = fed
-                        .memorize_fact(
-                            &spool_path,
-                            crate::federation::MemorizeRequest {
-                                session_name: &session_name,
-                                fact,
-                                kind: "fact",
-                                scope: crate::federation::MemoryScope::Collective,
-                                local_only,
-                                identity: &identity,
-                            },
-                        )
-                        .await;
-                    println!("✓ Memorize outcome: {outcome:?} (key={key})");
+                    None => {
+                        println!("Usage: .memorize <authorized fact to federate via CT112>");
+                    }
                 }
-                None => {
-                    println!("Usage: .memorize <authorized fact to federate via CT112>");
-                }
-            },
+            }
             ".agent" => match split_first_arg(args) {
                 Some((agent_name, args)) => {
                     let (new_args, _) = split_args_text(args.unwrap_or_default(), cfg!(windows));

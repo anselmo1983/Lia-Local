@@ -835,9 +835,7 @@ impl Server {
             self.config.federation_namespace.as_deref(),
         );
         let fed = self.config.federation_client()?;
-        let drained = fed
-            .drain_spool_with_identity(&spool_path, &identity)
-            .await;
+        let drained = fed.drain_spool_with_identity(&spool_path, &identity).await;
         let remaining_spool = std::fs::read_to_string(&spool_path)
             .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count())
             .unwrap_or(0);
