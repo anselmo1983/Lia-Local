@@ -2581,9 +2581,19 @@
               </button>
             </div>
             <template x-if="knowledgeLastResult">
-              <div style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 4px; max-height: 110px; overflow: auto; white-space: pre-wrap; word-break: break-word;">
+              <div style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 4px; max-height: 140px; overflow: auto; white-space: pre-wrap; word-break: break-word;">
                 <div><strong x-text="knowledgeLastResult.authority || 'CT112'"></strong> · <span x-text="knowledgeLastResult.reused_existing ? 'Reused CT113' : (knowledgeLastResult.research_triggered ? 'Researched CT114' : knowledgeLastResult.status)"></span></div>
-                <div x-text="JSON.stringify(knowledgeLastResult.existing_hits?.length ? knowledgeLastResult.existing_hits : (knowledgeLastResult.research_evidence || knowledgeLastResult)).slice(0, 300)"></div>
+                <template x-if="Array.isArray(knowledgeLastResult.items)">
+                  <div>
+                    <div>Source: <span x-text="knowledgeLastResult.candidate_source || 'curation_queue'"></span> · Total: <span x-text="knowledgeLastResult.total_candidates || 0"></span> (Eligible: <span x-text="knowledgeLastResult.eligible_count || 0"></span>, Blocked: <span x-text="knowledgeLastResult.blocked_count || 0"></span>)</div>
+                    <template x-for="item in knowledgeLastResult.items" :key="item.id">
+                      <div>• <span x-text="item.title"></span> → <strong x-text="item.approved_action"></strong></div>
+                    </template>
+                  </div>
+                </template>
+                <template x-if="!Array.isArray(knowledgeLastResult.items)">
+                  <div x-text="JSON.stringify(knowledgeLastResult.existing_hits?.length ? knowledgeLastResult.existing_hits : (knowledgeLastResult.research_evidence || knowledgeLastResult)).slice(0, 300)"></div>
+                </template>
               </div>
             </template>
           </div>
@@ -2618,6 +2628,56 @@
                 <div x-text="JSON.stringify(lastCapabilityExec.result).slice(0, 320)"></div>
               </div>
             </template>
+            <div style="margin-top: 6px; border-top: 1px solid var(--border); padding-top: 4px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <span style="font-size: 10.5px; color: var(--text-muted);">Recent Executions (<span x-text="capabilityHistory.length"></span>)</span>
+                <button type="button" class="btn-secondary" @click="loadCapabilityHistory()" style="font-size: 10px; padding: 2px 6px;">History</button>
+              </div>
+              <template x-if="capabilityHistory.length === 0">
+                <div style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-muted);">No recent capability runs</div>
+              </template>
+              <template x-if="capabilityHistory.length > 0">
+                <div style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-muted); max-height: 90px; overflow: auto;">
+                  <template x-for="(item, idx) in capabilityHistory.slice(0, 5)" :key="idx">
+                    <div>
+                      <strong x-text="item.target || item.service || 'skill'"></strong>
+                      · <span x-text="item.status || 'ok'"></span>
+                      (<span x-text="(item.duration_ms ?? 0) + 'ms'"></span>)
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <div class="inspector-divider"></div>
+
+          <div class="control" aria-label="Performance Governance">
+            <label>
+              <span>Performance (F10.3)</span>
+              <span class="control-hint" x-text="perfStatus?.circuit_breaker?.federation_state ? ('CB: ' + perfStatus.circuit_breaker.federation_state) : 'On-Demand'"></span>
+            </label>
+            <div style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); line-height: 1.5; margin-bottom: 6px;">
+              <div>
+                Fast Path: <strong x-text="perfStatus?.execution_paths?.FAST_PATH ?? 0"></strong>
+                · In-flight: <span x-text="perfStatus?.concurrency?.fast_path_inflight ?? 0"></span>
+              </div>
+              <div>
+                Circuit Breaker: <strong x-text="perfStatus?.circuit_breaker?.federation_state || 'closed'"></strong>
+                · Trips: <span x-text="perfStatus?.circuit_breaker?.short_circuits ?? 0"></span>
+              </div>
+              <div>
+                Cache: <strong x-text="perfStatus?.cache?.hits ?? 0"></strong> hits
+                / <span x-text="perfStatus?.cache?.misses ?? 0"></span> misses
+                (<span x-text="perfStatus?.cache?.entries ?? 0"></span> entries)
+              </div>
+              <div>
+                Background: <span x-text="perfStatus?.background_control?.suspended ? 'SUSPENDED' : 'ACTIVE'"></span>
+              </div>
+            </div>
+            <button type="button" class="btn-secondary" @click="loadPerformanceStatus()" :disabled="perfBusy" style="font-size: 11px; padding: 5px 8px; width: 100%;">
+              <span x-text="perfBusy ? 'Refreshing…' : 'Refresh Performance Status'"></span>
+            </button>
           </div>
 
           <div class="inspector-divider"></div>
@@ -2759,6 +2819,7 @@
     const RESOURCES_API = API_BASE + "/resources";
     const CAPABILITIES_API = API_BASE + "/capabilities";
     const KNOWLEDGE_API = API_BASE + "/knowledge";
+    const PERFORMANCE_API = API_BASE + "/performance";
 
     document.addEventListener("alpine:init", () => {
       setupMarked();
@@ -2835,6 +2896,9 @@
         skillInput: "",
         capabilityBusy: false,
         lastCapabilityExec: null,
+        capabilityHistory: [],
+        perfStatus: null,
+        perfBusy: false,
         knowledgeQuery: "",
         knowledgeBusy: false,
         knowledgeLastResult: null,
@@ -2899,10 +2963,10 @@
               modelsFailed = true;
               console.error("Failed to load models", err);
             }),
-            fetchJSON(RAGS_API).then(rags => {
+            fetchJSON(RAGS_API, true).then(rags => {
               this.rags = ["", ...rags];
             }).catch(() => { }),
-            fetchJSON(ROLES_API).then(roles => {
+            fetchJSON(ROLES_API, true).then(roles => {
               this.roles = [{ name: "", prompt: "" }, ...roles.filter(v => !!v.prompt)];
             }).catch(() => { }),
             this.loadSessions(),
@@ -2951,6 +3015,8 @@
             this.loadResourceStatus();
             this.loadFederationStatus();
             this.discoverCapabilities();
+            this.loadCapabilityHistory();
+            this.loadPerformanceStatus();
           }
         },
 
@@ -3403,23 +3469,128 @@
         async runKnowledgeCleanupDryRun() {
           this.knowledgeBusy = true;
           try {
+            let rawItems = [];
+            try {
+              const curRes = await fetch(`${KNOWLEDGE_API}/curation`, { headers: getSessionHeaders() });
+              if (curRes.ok) {
+                const curData = await curRes.json();
+                const q = curData?.queue;
+                if (Array.isArray(q)) {
+                  rawItems = q;
+                } else if (Array.isArray(q?.items)) {
+                  rawItems = q.items;
+                } else if (Array.isArray(q?.candidates)) {
+                  rawItems = q.candidates;
+                } else if (Array.isArray(q?.reviews)) {
+                  rawItems = q.reviews;
+                }
+              }
+            } catch {
+              // Fallback to synthetic dry-run fixture below
+            }
+
+            const validActions = [
+              "DEDUPLICATE",
+              "SEMANTIC_INVALIDATE",
+              "EXPIRE",
+              "ARCHIVE",
+              "DEINDEX",
+              "CACHE_CLEAN",
+              "PHYSICAL_DELETE",
+            ];
+            let candidates = rawItems.slice(0, 20).map((item, idx) => {
+              const id = String(item?.id || item?.skill_id || item?.slug || `curation-${idx + 1}`);
+              const title = String(item?.title || item?.name || item?.subject || id);
+              const rawVerdict = String(item?.verdict || item?.status || "WATCH").toUpperCase();
+              const verdict = ["KEEP", "WATCH", "KILL"].includes(rawVerdict)
+                ? rawVerdict
+                : (rawVerdict === "REJECTED" || rawVerdict === "EXPIRED" ? "KILL" : "WATCH");
+              const rawAction = String(item?.action || (verdict === "KILL" ? "ARCHIVE" : "DEINDEX")).toUpperCase();
+              const action = validActions.includes(rawAction) ? rawAction : "ARCHIVE";
+              return {
+                id,
+                title,
+                action,
+                verdict,
+                shared_profiles: Array.isArray(item?.shared_profiles) ? item.shared_profiles.map(String) : [],
+                protected: Boolean(item?.protected),
+                retention_policy_confirmed: Boolean(item?.retention_policy_confirmed),
+                explicit_authorization: Boolean(item?.explicit_authorization),
+                reason: String(item?.reason || item?.notes || "Queued in CT112 SystemOne curation review"),
+              };
+            });
+
+            let usedFixture = false;
+            if (candidates.length === 0) {
+              usedFixture = true;
+              candidates = [
+                {
+                  id: "fixture-expired-cache-001",
+                  title: "[Dry-Run Fixture] Expired local cache entry",
+                  action: "CACHE_CLEAN",
+                  verdict: "KILL",
+                  shared_profiles: [],
+                  protected: false,
+                  retention_policy_confirmed: true,
+                  explicit_authorization: false,
+                  reason: "Synthetic dry-run fixture (CT112 curation queue empty or offline)",
+                },
+                {
+                  id: "fixture-kill-delete-guard-002",
+                  title: "[Dry-Run Fixture] KILL physical delete guard verification",
+                  action: "PHYSICAL_DELETE",
+                  verdict: "KILL",
+                  shared_profiles: [],
+                  protected: false,
+                  retention_policy_confirmed: false,
+                  explicit_authorization: false,
+                  reason: "Synthetic dry-run fixture verifying KILL never auto-deletes physically",
+                },
+              ];
+            }
+
             const res = await fetch(`${KNOWLEDGE_API}/cleanup/dry-run`, {
               method: "POST",
               headers: getSessionHeaders(),
-              body: JSON.stringify({ candidates: [] }),
+              body: JSON.stringify({ candidates }),
             });
             const data = await res.json();
             this.knowledgeLastResult = {
               stage: "RETIRE",
               status: "dry_run",
               authority: "SystemOne Governance (Dry-Run)",
+              candidate_source: usedFixture ? "synthetic_dry_run_fixture" : "ct112_curation_queue",
               ...data,
             };
-            toast(`Cleanup dry-run: ${data.eligible_count || 0} eligible, ${data.blocked_count || 0} blocked`);
+            toast(`Cleanup dry-run (${usedFixture ? "fixture" : "CT112"}): ${data.eligible_count || 0} eligible, ${data.blocked_count || 0} blocked`);
           } catch {
             toast("Cleanup dry-run failed");
           } finally {
             this.knowledgeBusy = false;
+          }
+        },
+
+        async loadPerformanceStatus() {
+          this.perfBusy = true;
+          try {
+            const res = await fetch(`${PERFORMANCE_API}/status`, { headers: getSessionHeaders() });
+            if (!res.ok) return;
+            this.perfStatus = await res.json();
+          } catch {
+            // Keep last known snapshot
+          } finally {
+            this.perfBusy = false;
+          }
+        },
+
+        async loadCapabilityHistory() {
+          try {
+            const res = await fetch(`${CAPABILITIES_API}/history`, { headers: getSessionHeaders() });
+            if (!res.ok) return;
+            const data = await res.json();
+            this.capabilityHistory = Array.isArray(data?.data) ? data.data : [];
+          } catch {
+            // Ignore offline history errors
           }
         },
 
@@ -3458,6 +3629,7 @@
               return;
             }
             toast(`Skill ${this.selectedSkill}: ${rec?.status || res.status}`);
+            this.loadCapabilityHistory();
           } catch {
             toast("Federated skill execution failed");
           } finally {
@@ -3810,7 +3982,7 @@
         async searchRag(name, input) {
           const res = await fetch(SEARCH_RAG_API, {
             method: "POST",
-            headers: getHeaders(),
+            headers: getSessionHeaders(),
             signal: this.askAbortController.signal,
             body: JSON.stringify({
               name,
@@ -3908,8 +4080,8 @@
       document.body.removeChild($tempTextArea);
     }
 
-    async function fetchJSON(url) {
-      const res = await fetch(url, { headers: getHeaders() });
+    async function fetchJSON(url, useSession = false) {
+      const res = await fetch(url, { headers: useSession ? getSessionHeaders() : getHeaders() });
       const data = await res.json();
       return data.data;
     }

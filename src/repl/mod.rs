@@ -647,8 +647,38 @@ pub async fn run_repl_command(
                     println!("{}", serde_json::to_string_pretty(&queue)?);
                 }
                 Some(("cleanup", _)) => {
-                    let plan = crate::knowledge::build_governed_cleanup_plan(&[]);
-                    println!("{}", serde_json::to_string_pretty(&plan)?);
+                    let fed_identity = {
+                        let cfg = config.read();
+                        cfg.federation_client().ok().map(|fed| {
+                            let identity = crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            );
+                            (fed, identity)
+                        })
+                    };
+                    let (candidates, used_fixture) = match fed_identity {
+                        Some((fed, identity)) => {
+                            let kc =
+                                crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+                            let queue = kc.fetch_curation_queue(&identity).await;
+                            cleanup_candidates_from_curation_queue(&queue)
+                        }
+                        None => cleanup_candidates_from_curation_queue(&serde_json::json!({})),
+                    };
+                    let plan = crate::knowledge::build_governed_cleanup_plan(&candidates);
+                    let mut out = serde_json::to_value(&plan)?;
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.insert(
+                            "candidate_source".to_string(),
+                            serde_json::json!(if used_fixture {
+                                "synthetic_dry_run_fixture"
+                            } else {
+                                "ct112_curation_queue"
+                            }),
+                        );
+                    }
+                    println!("{}", serde_json::to_string_pretty(&out)?);
                 }
                 _ => println!(
                     "Usage: .knowledge query <text> | .knowledge curation | .knowledge cleanup"
@@ -931,6 +961,14 @@ async fn ask(
     if input.is_empty() {
         return Ok(());
     }
+    let resource_ctrl = crate::resources::ResourceController::new(&Config::config_dir());
+    let _admission = match resource_ctrl.try_admit_inference() {
+        Ok(guard) => guard,
+        Err((crate::resources::ResourceState::StudioReserved, _)) => {
+            bail!("Studio Mode active — run .resources resume to resume AI");
+        }
+        Err((_, msg)) => bail!("{msg}"),
+    };
     if with_embeddings {
         input.use_embeddings(abort_signal.clone()).await?;
     }
@@ -961,6 +999,126 @@ async fn ask(
         Config::maybe_compress_session(config.clone());
         Ok(())
     }
+}
+
+pub(crate) fn cleanup_candidates_from_curation_queue(
+    queue_resp: &serde_json::Value,
+) -> (Vec<crate::knowledge::CleanupCandidateInput>, bool) {
+    use crate::knowledge::{CleanupAction, CleanupCandidateInput, CurationVerdict};
+
+    let q = &queue_resp["queue"];
+    let raw_items = q
+        .as_array()
+        .or_else(|| q["items"].as_array())
+        .or_else(|| q["candidates"].as_array())
+        .or_else(|| q["reviews"].as_array());
+
+    let mut candidates = Vec::new();
+    if let Some(items) = raw_items {
+        for (idx, item) in items.iter().take(20).enumerate() {
+            let id = item["id"]
+                .as_str()
+                .or_else(|| item["skill_id"].as_str())
+                .or_else(|| item["slug"].as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("curation-{}", idx + 1));
+            let title = item["title"]
+                .as_str()
+                .or_else(|| item["name"].as_str())
+                .or_else(|| item["subject"].as_str())
+                .unwrap_or(&id)
+                .to_string();
+            let verdict = match item["verdict"]
+                .as_str()
+                .or_else(|| item["status"].as_str())
+                .unwrap_or("WATCH")
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "KEEP" => CurationVerdict::Keep,
+                "KILL" | "REJECTED" | "EXPIRED" => CurationVerdict::Kill,
+                _ => CurationVerdict::Watch,
+            };
+            let action = match item["action"]
+                .as_str()
+                .unwrap_or(if verdict == CurationVerdict::Kill {
+                    "ARCHIVE"
+                } else {
+                    "DEINDEX"
+                })
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "DEDUPLICATE" => CleanupAction::Deduplicate,
+                "SEMANTIC_INVALIDATE" => CleanupAction::SemanticInvalidate,
+                "EXPIRE" => CleanupAction::Expire,
+                "ARCHIVE" => CleanupAction::Archive,
+                "DEINDEX" => CleanupAction::Deindex,
+                "CACHE_CLEAN" => CleanupAction::CacheClean,
+                "PHYSICAL_DELETE" => CleanupAction::PhysicalDelete,
+                _ => CleanupAction::Archive,
+            };
+            let shared_profiles = item["shared_profiles"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let reason = item["reason"]
+                .as_str()
+                .or_else(|| item["notes"].as_str())
+                .unwrap_or("Queued in CT112 SystemOne curation review")
+                .to_string();
+
+            candidates.push(CleanupCandidateInput {
+                id,
+                title,
+                action,
+                verdict,
+                shared_profiles,
+                protected: item["protected"].as_bool().unwrap_or(false),
+                retention_policy_confirmed: item["retention_policy_confirmed"]
+                    .as_bool()
+                    .unwrap_or(false),
+                explicit_authorization: item["explicit_authorization"].as_bool().unwrap_or(false),
+                reason,
+            });
+        }
+    }
+
+    if candidates.is_empty() {
+        let fixture = vec![
+            CleanupCandidateInput {
+                id: "fixture-expired-cache-001".to_string(),
+                title: "[Dry-Run Fixture] Expired local cache entry".to_string(),
+                action: CleanupAction::CacheClean,
+                verdict: CurationVerdict::Kill,
+                shared_profiles: vec![],
+                protected: false,
+                retention_policy_confirmed: true,
+                explicit_authorization: false,
+                reason: "Synthetic dry-run fixture (CT112 curation queue empty or offline)"
+                    .to_string(),
+            },
+            CleanupCandidateInput {
+                id: "fixture-kill-delete-guard-002".to_string(),
+                title: "[Dry-Run Fixture] KILL physical delete guard verification".to_string(),
+                action: CleanupAction::PhysicalDelete,
+                verdict: CurationVerdict::Kill,
+                shared_profiles: vec![],
+                protected: false,
+                retention_policy_confirmed: false,
+                explicit_authorization: false,
+                reason: "Synthetic dry-run fixture verifying KILL never auto-deletes physically"
+                    .to_string(),
+            },
+        ];
+        return (fixture, true);
+    }
+
+    (candidates, false)
 }
 
 fn unknown_command() -> Result<()> {
