@@ -2,6 +2,18 @@
 
 All notable changes to **LIA Local AI** (fork of `sigoden/aichat` `v0.30.0`) are documented in this file.
 
+## [0.30.0-lia.9d74ad2] - 2026-12-07 (PR #6 — S05.1 / S06.1)
+
+### Fixed (P0 / P1 Production Functional Recovery)
+- **Session Token Injection (`src/serve.rs`, `assets/playground.html`):** Replaced global `str::replace("__LIA_SESSION_TOKEN__", ...)` with scoped `replacen("content=\"__LIA_SESSION_TOKEN__\"", ..., 1)` and hardened the JS guard (`!token.startsWith("__LIA_SESSION_")`), eliminating `401 Unauthorized` across all protected Web UI API endpoints. Added unit regression test `test_playground_session_token_injection_preserves_js_guard`.
+- **Durable Session Persistence (`src/config/session.rs`, `src/serve.rs`, `assets/playground.html`):** Added backward-compatible `cognitive_mode` and `rag` persistence in session YAML, concrete model ID resolution on save, serialized save queue (`_saveChain`), visible `Saving… / ✓ Saved / ✕ Save failed` indicator with `Retry save` recovery, partial transcript save on stream abort, auto-restore of last active session on reload/reopen, and true `0 sessions` empty state.
+- **Cognitive Modes & Federation Runtime Visibility (`src/serve.rs`, `assets/playground.html`):** Added per-authority status map (`CT112`, `CT113`, `CT114`, `CT201`, `CT202`, `CT220`) with explicit state taxonomy (`NOT_CONFIGURED`, `NOT_CHECKED`, `CONNECTING`, `ONLINE`, `DEGRADED`, `OFFLINE`, `UNAUTHORIZED`, `LOCAL_ONLY`), requested vs executed mode trace with provenance & fallback indicators, and context/federation latency metrics.
+- **Resource Control UI Contract (`assets/playground.html`):** Fixed `STUDIO_RESERVED` badge/chip detection to match backend state.
+
+### Documentation & GitOps (S06.1 Final Closure)
+- Updated `docs/ARCHITECTURE_AND_OPERATIONS.md`, `docs/GITOPS_GOVERNANCE.md`, and `CHANGELOG.md` with S05.1/S06.1 acceptance evidence, cold vs warm TTFT baseline (`24.3s` cold vs `75–84ms` warm), token regression ADR, Fabric unload boundary, and PR #1–#6 reconciliation.
+- Created annotated recovery tag `lia-v0.30.0-s05.1` (`9d74ad2`) and removed merged branch `fix/s05-1-functional-recovery`.
+
 ## [0.30.0-lia.s06] - 2026-12-07
 
 ### Consolidated into Canonical `main` (S06)
