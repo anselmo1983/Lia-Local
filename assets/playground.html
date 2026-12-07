@@ -10,10 +10,16 @@
   <script>
     (function () {
       try {
-        var stored = localStorage.getItem("aichat-theme");
+        var mode = localStorage.getItem("lia-theme-mode");
+        if (mode !== "system" && mode !== "dark" && mode !== "light") {
+          var legacy = localStorage.getItem("aichat-theme");
+          mode = (legacy === "dark" || legacy === "light") ? legacy : "system";
+        }
         var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-        var theme = stored === "dark" || stored === "light" ? stored : (prefersDark ? "dark" : "light");
-        document.documentElement.setAttribute("data-theme", theme);
+        var resolved = mode === "system" ? (prefersDark ? "dark" : "light") : mode;
+        document.documentElement.setAttribute("data-theme-mode", mode);
+        document.documentElement.setAttribute("data-theme", resolved);
+        document.documentElement.classList.toggle("dark", resolved === "dark");
       } catch (e) { }
     })();
   </script>
@@ -213,7 +219,34 @@
       /* Layer 3: Component Overrides */
       --btn-primary-bg: var(--p-amber-light-primary);
       --btn-primary-fg: var(--p-white);
+      --send-btn-bg: var(--p-amber-glow);
+      --send-btn-fg: #542800;
+      --send-btn-hover-bg: var(--p-amber-light-primary);
+      --send-btn-hover-fg: var(--p-white);
       --input-bg: var(--p-light-lowest);
+    }
+
+    /* Smooth theme surface transition (disabled under prefers-reduced-motion) */
+    html.theme-transitioning,
+    html.theme-transitioning body,
+    html.theme-transitioning .topbar,
+    html.theme-transitioning .sessions-rail,
+    html.theme-transitioning .inspector-drawer,
+    html.theme-transitioning .composer-box,
+    html.theme-transitioning .cap-pill,
+    html.theme-transitioning .capability-drawer,
+    html.theme-transitioning .workspace-tabs,
+    html.theme-transitioning .icon-btn,
+    html.theme-transitioning .new-session-btn,
+    html.theme-transitioning .hardware-footer {
+      transition: background-color 200ms ease-out, color 200ms ease-out, border-color 200ms ease-out !important;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html.theme-transitioning,
+      html.theme-transitioning * {
+        transition: none !important;
+      }
     }
 
     /* High-Contrast Theme Overrides (WCAG AAA >= 7:1) */
@@ -2042,12 +2075,18 @@
       padding: 0;
       border: 1px solid transparent;
       border-radius: var(--radius-pill);
-      background-color: var(--btn-primary-bg);
-      color: var(--btn-primary-fg);
+      background-color: var(--send-btn-bg, var(--btn-primary-bg));
+      color: var(--send-btn-fg, var(--btn-primary-fg));
       cursor: pointer;
       transition: opacity var(--dur-fast) var(--ease-out),
         background-color var(--dur-fast) var(--ease-out),
+        color var(--dur-fast) var(--ease-out),
         transform var(--dur-fast) var(--ease-out);
+    }
+
+    .send-btn:not(:disabled):hover {
+      background-color: var(--send-btn-hover-bg, var(--p-amber-dark-primary));
+      color: var(--send-btn-hover-fg, var(--p-amber-on-primary));
     }
 
     .send-btn.stop-btn {
@@ -2694,9 +2733,14 @@
           </svg>
         </button>
 
-        <button type="button" id="theme-toggle-btn" class="icon-btn" aria-label="Switch theme" title="Switch theme">
-          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+        <button type="button" id="theme-toggle-btn" class="icon-btn" aria-label="Theme: System" title="Theme: System">
+          <svg id="theme-icon-system" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M8 20h8M12 16v4" />
+          </svg>
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
             <circle cx="12" cy="12" r="4" />
             <path d="M12 2v2M12 20v2m-7.07-14.93 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
           </svg>
@@ -3242,20 +3286,52 @@
 
     const $ = (id) => document.getElementById(id);
 
-    function applyTheme(theme) {
-      document.documentElement.setAttribute("data-theme", theme);
+    const THEME_STORAGE_KEY = "lia-theme-mode";
+    let _themeTransTimer = null;
+
+    function resolveThemeMode(mode) {
+      if (mode === "dark" || mode === "light") return mode;
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      return prefersDark ? "dark" : "light";
+    }
+
+    function applyThemeMode(mode, animate) {
+      const normalized = (mode === "dark" || mode === "light" || mode === "system") ? mode : "system";
+      const resolved = resolveThemeMode(normalized);
+      const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (animate && !reducedMotion) {
+        document.documentElement.classList.add("theme-transitioning");
+        clearTimeout(_themeTransTimer);
+        _themeTransTimer = setTimeout(() => {
+          document.documentElement.classList.remove("theme-transitioning");
+        }, 230);
+      }
+      document.documentElement.setAttribute("data-theme-mode", normalized);
+      document.documentElement.setAttribute("data-theme", resolved);
+      document.documentElement.classList.toggle("dark", resolved === "dark");
+
+      const sysIcon = $("theme-icon-system");
       const sun = $("theme-icon-sun");
       const moon = $("theme-icon-moon");
       const btn = $("theme-toggle-btn");
-      if (sun && moon) {
-        sun.hidden = theme !== "dark";
-        moon.hidden = theme === "dark";
+      if (sysIcon && sun && moon) {
+        sysIcon.hidden = normalized !== "system";
+        moon.hidden = normalized !== "dark";
+        sun.hidden = normalized !== "light";
       }
       if (btn) {
-        const label = theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
+        const label = normalized === "system"
+          ? `Theme: System (${resolved === "dark" ? "LIA Obsidian" : "Alumínio Anodizado"}) — Switch to Dark`
+          : normalized === "dark"
+            ? "Theme: Dark (LIA Obsidian) — Switch to Light"
+            : "Theme: Light (Alumínio Anodizado) — Switch to System";
         btn.setAttribute("aria-label", label);
         btn.setAttribute("title", label);
       }
+      if (typeof app !== "undefined" && app._redrawAmbient) {
+        app._redrawAmbient();
+      }
+      return resolved;
     }
 
     function announceStatus(text) {
@@ -3320,6 +3396,7 @@
       knowledgeQuery: "",
       knowledgeBusy: false,
       knowledgeLastResult: null,
+      themeMode: document.documentElement.getAttribute("data-theme-mode") || "system",
       theme: document.documentElement.getAttribute("data-theme") || "dark",
       sessionsRailOpen: window.innerWidth >= 1100,
       inspectorOpen: false,
@@ -3330,6 +3407,8 @@
       activeCapTab: "",
       _emblemTimer: null,
       _ambientRaf: null,
+      _ambientPulse: 0.0,
+      _redrawAmbient: null,
       connectionError: "",
       _connErrorTimer: null,
       perf: {
@@ -3343,16 +3422,21 @@
       },
 
       async init() {
-        applyTheme(this.theme);
+        this.theme = applyThemeMode(this.themeMode, false);
         if (window.matchMedia) {
           const media = window.matchMedia("(prefers-color-scheme: dark)");
-          media.addEventListener?.("change", (e) => {
-            if (!localStorage.getItem("aichat-theme")) {
-              this.theme = e.matches ? "dark" : "light";
-              applyTheme(this.theme);
+          media.addEventListener?.("change", () => {
+            if (this.themeMode === "system") {
+              this.theme = applyThemeMode("system", true);
             }
           });
         }
+        window.addEventListener("storage", (e) => {
+          if (e.key === THEME_STORAGE_KEY && e.newValue) {
+            this.themeMode = e.newValue;
+            this.theme = applyThemeMode(this.themeMode, true);
+          }
+        });
 
         this.bindEvents();
         this.syncLayout();
@@ -3444,12 +3528,12 @@
 
         // Composer
         const $input = $("chat-input");
-        $input.addEventListener("focus", () => this.pulseEmblem());
+        $input.addEventListener("focus", () => this.pulseEmblem(0.55));
         $input.addEventListener("input", () => {
           this.input = $input.value;
           this.autosizeInput($input);
           this.syncComposerButtons();
-          this.pulseEmblem();
+          this.pulseEmblem(0.45);
         });
         $input.addEventListener("keydown", (e) => this.handleEnterKeyDown(e));
         $input.addEventListener("paste", (e) => this.handlePaste(e));
@@ -3620,10 +3704,17 @@
       },
 
       toggleTheme() {
-        this.theme = this.theme === "dark" ? "light" : "dark";
-        try { localStorage.setItem("aichat-theme", this.theme); } catch { }
-        applyTheme(this.theme);
-        announceStatus(`Switched to ${this.theme} theme`);
+        const order = ["system", "dark", "light"];
+        const idx = order.indexOf(this.themeMode);
+        this.themeMode = order[(idx + 1) % order.length];
+        try { localStorage.setItem(THEME_STORAGE_KEY, this.themeMode); } catch { }
+        this.theme = applyThemeMode(this.themeMode, true);
+        const modeName = this.themeMode === "system"
+          ? `System (${this.theme})`
+          : this.themeMode === "dark"
+            ? "Dark (LIA Obsidian)"
+            : "Light (Alumínio Anodizado)";
+        announceStatus(`Theme set to ${modeName}`);
       },
 
       toggleSessionsRail() {
@@ -3899,7 +3990,8 @@
         el.textContent = `${count} ${count === 1 ? "session" : "sessions"}`;
       },
 
-      pulseEmblem() {
+      pulseEmblem(boost = 1.0) {
+        this._ambientPulse = Math.max(this._ambientPulse || 0, boost);
         const ring = $("lia-emblem-ring");
         if (!ring) return;
         if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -3937,7 +4029,7 @@
           const isLight = document.documentElement.getAttribute("data-theme") === "light";
           const ring = $("lia-emblem-ring");
           let cx = width * 0.5;
-          let cy = height * 0.38;
+          let cy = height * 0.42;
           if (isEmpty && ring && ring.offsetParent !== null) {
             const rect = ring.getBoundingClientRect();
             if (rect.width > 0 && rect.height > 0) {
@@ -3945,18 +4037,30 @@
               cy = rect.top + rect.height * 0.5;
             }
           }
-          const wave = reducedMotion ? 0.5 : (Math.sin(ts * 0.0012) * 0.5 + 0.5);
-          const baseAlpha = isEmpty ? (isLight ? 0.09 : 0.14) : (isLight ? 0.03 : 0.05);
-          const alpha = baseAlpha * (0.72 + wave * 0.28);
-          const radius = Math.min(Math.max(width, height) * 0.34, 340) * (0.94 + wave * 0.08);
+          const t = reducedMotion ? 0 : ts * 0.001;
+          this._ambientPulse = reducedMotion ? 0 : (this._ambientPulse || 0) * 0.94;
+          const pulse = isEmpty ? this._ambientPulse : this._ambientPulse * 0.35;
+          const baseScale = isEmpty ? 1.0 : 0.45;
+          const radius = Math.min(width, height) * (0.28 + Math.sin(t * 0.9) * 0.015 + pulse * 0.09);
 
-          const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, radius);
-          grad.addColorStop(0, `rgba(232, 130, 42, ${alpha.toFixed(4)})`);
-          grad.addColorStop(0.45, `rgba(232, 130, 42, ${(alpha * 0.35).toFixed(4)})`);
-          grad.addColorStop(1, "rgba(232, 130, 42, 0)");
+          const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, Math.max(16, radius));
+          if (isLight) {
+            const a0 = (0.11 + pulse * 0.22) * baseScale;
+            const a1 = (0.28 + pulse * 0.12) * baseScale;
+            grad.addColorStop(0, `rgba(232, 130, 42, ${a0.toFixed(3)})`);
+            grad.addColorStop(0.55, `rgba(223, 226, 234, ${a1.toFixed(3)})`);
+            grad.addColorStop(1, "rgba(248, 249, 255, 0)");
+          } else {
+            const a0 = (0.09 + pulse * 0.22) * baseScale;
+            const a1 = (0.08 + pulse * 0.06) * baseScale;
+            grad.addColorStop(0, `rgba(232, 130, 42, ${a0.toFixed(3)})`);
+            grad.addColorStop(0.55, `rgba(49, 53, 59, ${a1.toFixed(3)})`);
+            grad.addColorStop(1, "rgba(15, 20, 25, 0)");
+          }
           ctx.fillStyle = grad;
           ctx.fillRect(0, 0, width, height);
         };
+        this._redrawAmbient = () => { drawFrame(performance.now()); };
 
         const tick = (ts) => {
           if (document.hidden || reducedMotion) {

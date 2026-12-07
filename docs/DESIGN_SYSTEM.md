@@ -80,8 +80,14 @@ High-Contrast overrides (`@media (prefers-contrast: more)`):
   - `88×88px` inline SVG rounded square (`rx="22"`) in hardware amber (`--accent` / `--accent-text`) with 6 matrix micro-dots and the `Li^` monogram.
   - Interactive tactile pulse: scales smoothly `1.0 -> 1.04 -> 1.0` (`240ms cubic-bezier(0.2, 0, 0, 1)`) when the user focuses the composer, types, submits, or clicks a capability pill. Disabled when `prefers-reduced-motion: reduce` is active.
 - **Ambient Hardware Halo Canvas (`<canvas id="lia-ambient-field" aria-hidden="true">`)**:
-  - Full-viewport fixed canvas behind the UI (`z-index: 0`, `pointer-events: none`) rendering a subtle 60fps radial amber breathing halo (`rgba(232, 130, 42, alpha)`) centered dynamically behind `#lia-emblem-ring`.
-  - Respects `prefers-reduced-motion: reduce` (draws a single static subtle frame, no `requestAnimationFrame` loop) and pauses cleanly on `document.hidden` (`visibilitychange`), resuming when visible. Never uses `setInterval(`.
+  - Full-viewport fixed canvas behind the UI (`z-index: 0`, `pointer-events: none`) rendering a subtle 60fps radial amber breathing halo centered dynamically behind `#lia-emblem-ring`, adapting in real time to the active theme:
+    - **Dark (LIA Obsidian)**: `rgba(232, 130, 42, 0.09..0.31)` -> `rgba(49, 53, 59, 0.08..0.14)` -> `rgba(15, 20, 25, 0)`.
+    - **Light (Alumínio Anodizado)**: `rgba(232, 130, 42, 0.11..0.33)` -> `rgba(223, 226, 234, 0.28..0.40)` -> `rgba(248, 249, 255, 0)`.
+  - Respects `prefers-reduced-motion: reduce` (draws a single static subtle frame, redrawn on theme switch, no `requestAnimationFrame` loop) and pauses cleanly on `document.hidden` (`visibilitychange`), resuming when visible. Never uses `setInterval(`.
+- **Zero-FOUC 3-Mode Theme Switcher (`System` / `Dark` / `Light`)**:
+  - Synchronous inline `<script>` in `<head>` resolves `localStorage["lia-theme-mode"]` (`system` -> `dark` -> `light`) before `<body>` paints; listens live to `prefers-color-scheme` in `System` mode and syncs across Playground & Arena tabs via `storage` events.
+  - Transient `.theme-transitioning` class applies `200ms ease-out` color/surface transitions on theme switch, disabled automatically under `prefers-reduced-motion: reduce`.
+  - Light mode circular `.send-btn` preserves `#E8822A` fill with `#542800` icon (`4.64:1` AA), hovering to `#944B00` / `#FFFFFF`.
 - **Progressive-Disclosure Capability Pills & `#capability-drawer`**:
   - Three quiet `.cap-pill` buttons sit below the capsule command bar in the empty state (`aria-expanded="false"`, `aria-controls="capability-drawer"`):
     1. `● Tools` (displays live count or `67` fallback)
