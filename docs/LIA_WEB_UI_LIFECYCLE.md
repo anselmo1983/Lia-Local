@@ -1,11 +1,11 @@
 # LIA Local AI — Automatic Web UI Lifecycle
 
 ## Overview
-`scripts/lia-local-ai` provides idempotent, native-first Web UI lifecycle management on top of `aichat --serve` with **zero Rust upstream diff** and **100% CLI/REPL passthrough compatibility**.
+`scripts/lia-local-ai` provides idempotent, native-first Web UI lifecycle management on top of `lia-local-ai-core --serve` with **100% CLI/REPL passthrough compatibility** and zero silent fallback to `/usr/bin/aichat`.
 
-## Architecture Decision (Launcher vs Rust)
-- **Chosen:** Launcher ([scripts/lia-local-ai](file:///home/afcertus/Projects/aichat/scripts/lia-local-ai)) + discreet Web UI connection/recovery banner in [assets/playground.html](file:///home/afcertus/Projects/aichat/assets/playground.html).
-- **Why:** Preserves `src/` untouched for frictionless `sigoden/aichat` upstream syncs, requires zero new crates or Rust recompilation, integrates natively with Omarchy's `omarchy-launch-or-focus-webapp` (dedicated window + focus reuse), and keeps original CLI/REPL invocations as a direct `exec`.
+## Architecture Decision (Launcher + Embedded Core)
+- **Chosen:** Dedicated launcher ([`scripts/lia-local-ai`](../scripts/lia-local-ai)) + compiled fork binary (`lia-local-ai-core`) with embedded Web UI assets ([`assets/playground.html`](../assets/playground.html), [`assets/arena.html`](../assets/arena.html)) and discreet connection/recovery banner.
+- **Why:** Isolates LIA Local AI from Pacman-managed `/usr/bin/aichat`, integrates natively with Omarchy's `omarchy-launch-or-focus-webapp` (dedicated window + focus reuse), and keeps original CLI/REPL invocations as a direct `exec`.
 
 ## CLI Contract
 
@@ -45,5 +45,5 @@ install -m 700 scripts/lia-local-ai ~/.local/bin/lia-local-ai
 ```
 
 ## Rollback
-- **Repository:** `git checkout main` (upstream `82976d3` untouched).
-- **Local Launcher (if installed later):** `mv ~/.local/bin/lia-local-ai.bak ~/.local/bin/lia-local-ai`.
+- **Installed Bundle (recommended, Git-independent):** `./scripts/install-lia-local-ai.sh --rollback` (SHA-256 verified atomic restore).
+- **Repository:** See [`docs/GITOPS_GOVERNANCE.md`](GITOPS_GOVERNANCE.md) for recovery by Git SHA and bundle backup.

@@ -9,7 +9,7 @@
 ## Release Workflow (Separation of Concerns)
 - **Upstream sync:** `main` / upstream mirror (never auto-installs on Omarchy).
 - **Development:** feature branches (`lia/*`).
-- **Release build (Linux x86_64):** [.github/workflows/lia-release.yaml](file:///home/afcertus/Projects/aichat/.github/workflows/lia-release.yaml) runs ONLY on explicit `v*-lia.*` tags or manual `workflow_dispatch`. Executes `bash -n`, `python3 scripts/test_lia_local_ai.py`, `cargo test --locked`, then [scripts/build-release.sh](file:///home/afcertus/Projects/aichat/scripts/build-release.sh) producing `lia-local-ai-<ver>-linux-x86_64.tar.gz` + `.sha256` with preserved `LICENSE-MIT` & `LICENSE-APACHE`.
+- **Release build (Linux x86_64):** [`.github/workflows/lia-release.yaml`](../.github/workflows/lia-release.yaml) runs ONLY on explicit `v*-lia.*` tags or manual `workflow_dispatch`. Executes `bash -n`, `./scripts/s04-perf-gate.sh`, `python3 scripts/test_lia_local_ai.py`, `cargo test --locked`, then [`scripts/build-release.sh`](../scripts/build-release.sh) producing `lia-local-ai-<ver>-linux-x86_64.tar.gz` + `.sha256` with preserved `LICENSE-MIT` & `LICENSE-APACHE`.
 - **Zero auto-install on merge:** merges never touch the Omarchy host.
 
 ## User-Space Installation, Update & Rollback (Zero `sudo`)
@@ -35,7 +35,7 @@
    Verifies `backup.sha256` and atomically restores the previous `lia-local-ai`, `lia-local-ai-core`, metadata, `.desktop`, and `.svg`.
 
 ## Native Omarchy Integration
-- **App Menu:** [scripts/lia-local-ai.desktop](file:///home/afcertus/Projects/aichat/scripts/lia-local-ai.desktop) + [assets/lia-local-ai.svg](file:///home/afcertus/Projects/aichat/assets/lia-local-ai.svg) -> launches `lia-local-ai --web` via `omarchy-launch-or-focus-webapp` (dedicated window, focuses existing window, zero extra daemons).
+- **App Menu:** [`scripts/lia-local-ai.desktop`](../scripts/lia-local-ai.desktop) + [`assets/lia-local-ai.svg`](../assets/lia-local-ai.svg) -> launches `lia-local-ai --web` via `omarchy-launch-or-focus-webapp` (dedicated window, focuses existing window, zero extra daemons).
 - **Optional Hyprland Binding (non-overwriting):** verify unused (`grep -R "SUPER SHIFT, L" ~/.config/hypr/`) before adding:
   ```ini
   bindd = SUPER SHIFT, L, LIA Local AI, exec, lia-local-ai --web

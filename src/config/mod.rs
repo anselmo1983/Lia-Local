@@ -8,7 +8,7 @@ pub use self::input::Input;
 pub use self::role::{
     Role, RoleLike, CODE_ROLE, CREATE_TITLE_ROLE, EXPLAIN_SHELL_ROLE, SHELL_ROLE,
 };
-use self::session::Session;
+pub use self::session::Session;
 
 use crate::client::{
     create_client_config, list_client_types, list_models, ClientConfig, MessageContentToolCalls,
@@ -134,6 +134,19 @@ pub struct Config {
     pub rag_template: Option<String>,
 
     #[serde(default)]
+    pub cognitive_mode: crate::federation::CognitiveMode,
+    #[serde(default)]
+    pub systemone_url: Option<String>,
+    #[serde(default)]
+    pub federation_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub federation_auto_ingest: bool,
+    #[serde(default)]
+    pub federation_profile: Option<String>,
+    #[serde(default)]
+    pub federation_namespace: Option<String>,
+
+    #[serde(default)]
     pub document_loaders: HashMap<String, String>,
 
     pub highlight: bool,
@@ -208,6 +221,13 @@ impl Default for Config {
             rag_chunk_size: None,
             rag_chunk_overlap: None,
             rag_template: None,
+
+            cognitive_mode: Default::default(),
+            systemone_url: None,
+            federation_timeout_ms: None,
+            federation_auto_ingest: false,
+            federation_profile: None,
+            federation_namespace: None,
 
             document_loaders: Default::default(),
 
@@ -1148,10 +1168,59 @@ impl Config {
     pub fn exit_session(&mut self) -> Result<()> {
         if let Some(mut session) = self.session.take() {
             let sessions_dir = self.sessions_dir();
+            let was_dirty = session.dirty();
             session.exit(&sessions_dir, self.working_mode.is_repl())?;
+            if was_dirty && self.federation_auto_ingest && !session.local_only() {
+                if let Some(summary) = session.summary_for_ingest() {
+                    if let Ok(fed) = self.federation_client() {
+                        let spool_path = self.spool_file();
+                        let session_name = session.name().to_string();
+                        let local_only = session.local_only();
+                        let auto_ingest = self.federation_auto_ingest;
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                let _ = fed
+                                    .ingest_summary(
+                                        &spool_path,
+                                        &session_name,
+                                        &summary,
+                                        local_only,
+                                        auto_ingest,
+                                    )
+                                    .await;
+                            });
+                        }
+                    }
+                }
+            }
             self.discontinuous_last_message();
         }
         Ok(())
+    }
+
+    pub fn cognitive_mode(&self) -> crate::federation::CognitiveMode {
+        self.cognitive_mode
+    }
+
+    pub fn set_cognitive_mode(&mut self, mode: crate::federation::CognitiveMode) {
+        self.cognitive_mode = mode;
+    }
+
+    pub fn set_session_local_only(&mut self, local_only: bool) {
+        if let Some(session) = self.session.as_mut() {
+            session.set_local_only(local_only);
+        }
+    }
+
+    pub fn federation_client(&self) -> Result<crate::federation::FederationClient> {
+        crate::federation::FederationClient::new(
+            self.systemone_url.as_deref(),
+            self.federation_timeout_ms,
+        )
+    }
+
+    pub fn spool_file(&self) -> PathBuf {
+        crate::federation::default_spool_path(&Self::config_dir())
     }
 
     pub fn save_session(&mut self, name: Option<&str>) -> Result<()> {
@@ -1277,10 +1346,39 @@ impl Config {
             .summary_prompt
             .clone()
             .unwrap_or_else(|| SUMMARY_PROMPT.into());
-        if let Some(session) = config.write().session.as_mut() {
+        let ingest_meta = if let Some(session) = config.write().session.as_mut() {
             session.compress(format!("{summary_prompt}{summary}"));
-        }
+            Some((session.name().to_string(), session.local_only()))
+        } else {
+            None
+        };
         config.write().discontinuous_last_message();
+        if let Some((session_name, local_only)) = ingest_meta {
+            let (fed_res, spool_path, auto_ingest) = {
+                let cfg = config.read();
+                (
+                    cfg.federation_client(),
+                    cfg.spool_file(),
+                    cfg.federation_auto_ingest,
+                )
+            };
+            if auto_ingest && !local_only {
+                if let Ok(fed) = fed_res {
+                    let summary_clone = summary.clone();
+                    tokio::spawn(async move {
+                        let _ = fed
+                            .ingest_summary(
+                                &spool_path,
+                                &session_name,
+                                &summary_clone,
+                                local_only,
+                                auto_ingest,
+                            )
+                            .await;
+                    });
+                }
+            }
+        }
         Ok(())
     }
 

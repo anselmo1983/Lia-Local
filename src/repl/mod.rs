@@ -31,7 +31,7 @@ use std::{env, process};
 
 const MENU_NAME: &str = "completion_menu";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 42]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Show this help guide", AssertState::pass()),
         ReplCommand::new(".info", "Show system info", AssertState::pass()),
@@ -134,6 +134,36 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
             ".rag",
             "Initialize or access RAG",
             AssertState::False(StateFlags::AGENT),
+        ),
+        ReplCommand::new(
+            ".mode",
+            "Switch cognitive mode (local, local-rag, memory, research, systemone, hybrid)",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".memorize",
+            "Selectively memorize an authorized fact into CT112 (blocked for local-only sessions)",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".resources",
+            "Control GPU & RAM resources (status, release, reserve, resume)",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".capabilities",
+            "Discover live federated capabilities & skills from CT112",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".skill",
+            "Execute an authorized federated skill via CT112",
+            AssertState::pass(),
+        ),
+        ReplCommand::new(
+            ".knowledge",
+            "Federated Knowledge Lifecycle (query <q>, curation, cleanup)",
+            AssertState::pass(),
         ),
         ReplCommand::new(
             ".edit rag-docs",
@@ -449,6 +479,316 @@ pub async fn run_repl_command(
             ".rag" => {
                 Config::use_rag(config, args, abort_signal.clone()).await?;
             }
+            ".mode" => match args {
+                Some(mode_str) => {
+                    let parsed = mode_str.parse::<crate::federation::CognitiveMode>()?;
+                    config.write().set_cognitive_mode(parsed);
+                    println!("✓ Cognitive mode set to '{}'.", parsed);
+                }
+                None => {
+                    let current = config.read().cognitive_mode();
+                    let all: Vec<&str> = crate::federation::CognitiveMode::all()
+                        .iter()
+                        .map(|m| m.as_str())
+                        .collect();
+                    println!(
+                        "Current cognitive mode: {current}\nAvailable: {}",
+                        all.join(", ")
+                    );
+                }
+            },
+            ".memorize" => {
+                match args {
+                    Some(fact) => {
+                        let (local_only, session_name, fed, spool_path, identity) = {
+                            let cfg = config.read();
+                            let lo = cfg
+                                .session
+                                .as_ref()
+                                .map(|s| s.local_only())
+                                .unwrap_or(false);
+                            let sname = cfg
+                                .session
+                                .as_ref()
+                                .map(|s| s.name().to_string())
+                                .unwrap_or_else(|| "repl".to_string());
+                            let id = crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            );
+                            (lo, sname, cfg.federation_client()?, cfg.spool_file(), id)
+                        };
+                        if local_only {
+                            bail!("LOCAL_ONLY_BLOCKED: cannot memorize facts from a local-only session");
+                        }
+                        let (outcome, key) = fed
+                            .memorize_fact(
+                                &spool_path,
+                                crate::federation::MemorizeRequest {
+                                    session_name: &session_name,
+                                    fact,
+                                    kind: "fact",
+                                    scope: crate::federation::MemoryScope::Collective,
+                                    local_only,
+                                    identity: &identity,
+                                },
+                            )
+                            .await;
+                        println!("✓ Memorize outcome: {outcome:?} (key={key})");
+                    }
+                    None => {
+                        println!("Usage: .memorize <authorized fact to federate via CT112>");
+                    }
+                }
+            }
+            ".resources" => {
+                let ctrl = crate::resources::ResourceController::new(&Config::config_dir());
+                let sub = args.unwrap_or("status").trim();
+                let snap = match sub {
+                    "release" => ctrl.release_resources(10_000).await?,
+                    "reserve" | "studio" => {
+                        ctrl.reserve_studio("repl", "repl_studio_mode", None, 10_000)
+                            .await?
+                    }
+                    "resume" => ctrl.resume_ai().await?,
+                    _ => ctrl.status().await,
+                };
+                println!("{}", serde_json::to_string_pretty(&snap)?);
+            }
+            ".capabilities" => {
+                let (fed, identity, local_only, profile) = {
+                    let cfg = config.read();
+                    let lo = cfg
+                        .session
+                        .as_ref()
+                        .map(|s| s.local_only())
+                        .unwrap_or(false);
+                    (
+                        cfg.federation_client()?,
+                        crate::federation::FederationIdentity::from_config(
+                            cfg.federation_profile.as_deref(),
+                            cfg.federation_namespace.as_deref(),
+                        ),
+                        lo,
+                        cfg.federation_profile.clone(),
+                    )
+                };
+                match split_first_arg(args) {
+                    Some(("mcp", rest)) => {
+                        let mcp = crate::federation::McpHubClient::from_env(fed.base_url(), None);
+                        match split_first_arg(rest) {
+                            Some(("call", Some(tool_name))) => {
+                                let rec = mcp
+                                    .call_tool(crate::federation::McpCallRequest {
+                                        tool_name,
+                                        arguments: serde_json::json!({}),
+                                        approved_sensitive: false,
+                                        local_only,
+                                        identity: &identity,
+                                    })
+                                    .await;
+                                println!("{}", serde_json::to_string_pretty(&rec)?);
+                            }
+                            _ => {
+                                let catalog = mcp.discover_tools(&identity).await;
+                                println!("{}", serde_json::to_string_pretty(&catalog)?);
+                            }
+                        }
+                    }
+                    Some(("job", rest)) => {
+                        let hermes = crate::federation::HermesRunsClient::from_env(None);
+                        match split_first_arg(rest) {
+                            Some(("submit", Some(prompt))) => {
+                                let job = hermes
+                                    .submit_job(
+                                        &crate::federation::HermesJobSubmitRequest {
+                                            prompt: prompt.to_string(),
+                                            model: None,
+                                            profile,
+                                            idempotency_key: None,
+                                            metadata: serde_json::json!({ "surface": "repl" }),
+                                        },
+                                        &identity,
+                                        local_only,
+                                    )
+                                    .await;
+                                println!("{}", serde_json::to_string_pretty(&job)?);
+                            }
+                            Some(("status", Some(run_id))) => {
+                                let job = hermes
+                                    .get_job_status(
+                                        run_id,
+                                        profile.as_deref(),
+                                        &identity,
+                                        local_only,
+                                    )
+                                    .await;
+                                println!("{}", serde_json::to_string_pretty(&job)?);
+                            }
+                            Some(("cancel", Some(run_id))) => {
+                                let job = hermes
+                                    .cancel_job(run_id, profile.as_deref(), &identity, local_only)
+                                    .await;
+                                println!("{}", serde_json::to_string_pretty(&job)?);
+                            }
+                            _ => println!(
+                                "Usage: .capabilities job submit <prompt> | status <run_id> | cancel <run_id>"
+                            ),
+                        }
+                    }
+                    _ => {
+                        let catalog = fed.discover_capabilities(&identity).await;
+                        println!("{}", serde_json::to_string_pretty(&catalog)?);
+                    }
+                }
+            }
+            ".skill" => match split_first_arg(args) {
+                Some((skill_id, input_arg)) => {
+                    let (fed, identity, local_only) = {
+                        let cfg = config.read();
+                        let lo = cfg
+                            .session
+                            .as_ref()
+                            .map(|s| s.local_only())
+                            .unwrap_or(false);
+                        (
+                            cfg.federation_client()?,
+                            crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            ),
+                            lo,
+                        )
+                    };
+                    let rec = fed
+                        .execute_skill(crate::federation::SkillRunRequest {
+                            skill_id,
+                            input: input_arg.unwrap_or(""),
+                            args: serde_json::json!({}),
+                            approved_sensitive: false,
+                            local_only,
+                            identity: &identity,
+                        })
+                        .await;
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                }
+                None => println!("Usage: .skill <skill_id> [input]"),
+            },
+            ".knowledge" => match split_first_arg(args) {
+                Some(("query", Some(q))) => {
+                    let (fed, identity, local_only) = {
+                        let cfg = config.read();
+                        let lo = cfg
+                            .session
+                            .as_ref()
+                            .map(|s| s.local_only())
+                            .unwrap_or(false);
+                        (
+                            cfg.federation_client()?,
+                            crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            ),
+                            lo,
+                        )
+                    };
+                    let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+                    let res = kc
+                        .retrieval_first_query(
+                            q,
+                            true,
+                            local_only,
+                            &identity,
+                            crate::federation::MemoryScope::Collective,
+                        )
+                        .await;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                Some(("curation", _)) => {
+                    let (fed, identity) = {
+                        let cfg = config.read();
+                        (
+                            cfg.federation_client()?,
+                            crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            ),
+                        )
+                    };
+                    let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+                    let queue = kc.fetch_curation_queue(&identity).await;
+                    println!("{}", serde_json::to_string_pretty(&queue)?);
+                }
+                Some(("cleanup", _)) => {
+                    let fed_identity = {
+                        let cfg = config.read();
+                        cfg.federation_client().ok().map(|fed| {
+                            let identity = crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            );
+                            (fed, identity)
+                        })
+                    };
+                    let (candidates, used_fixture) = match fed_identity {
+                        Some((fed, identity)) => {
+                            let kc =
+                                crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+                            let queue = kc.fetch_curation_queue(&identity).await;
+                            cleanup_candidates_from_curation_queue(&queue)
+                        }
+                        None => cleanup_candidates_from_curation_queue(&serde_json::json!({})),
+                    };
+                    let plan = crate::knowledge::build_governed_cleanup_plan(&candidates);
+                    let mut out = serde_json::to_value(&plan)?;
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.insert(
+                            "candidate_source".to_string(),
+                            serde_json::json!(if used_fixture {
+                                "synthetic_dry_run_fixture"
+                            } else {
+                                "ct112_curation_queue"
+                            }),
+                        );
+                    }
+                    println!("{}", serde_json::to_string_pretty(&out)?);
+                }
+                Some(("revalidate", Some(q))) => {
+                    let (fed, identity, local_only) = {
+                        let cfg = config.read();
+                        let lo = cfg
+                            .session
+                            .as_ref()
+                            .map(|s| s.local_only())
+                            .unwrap_or(false);
+                        (
+                            cfg.federation_client()?,
+                            crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            ),
+                            lo,
+                        )
+                    };
+                    let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+                    let res = kc
+                        .revalidate_knowledge(
+                            &crate::knowledge::RevalidationRequest {
+                                query: q.to_string(),
+                                expected_checksum: None,
+                                allow_research: true,
+                                local_only,
+                                scope: crate::federation::MemoryScope::Collective,
+                            },
+                            &identity,
+                        )
+                        .await;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                _ => println!(
+                    "Usage: .knowledge query <text> | .knowledge revalidate <text> | .knowledge curation | .knowledge cleanup"
+                ),
+            },
             ".agent" => match split_first_arg(args) {
                 Some((agent_name, args)) => {
                     let (new_args, _) = split_args_text(args.unwrap_or_default(), cfg!(windows));
@@ -726,6 +1066,14 @@ async fn ask(
     if input.is_empty() {
         return Ok(());
     }
+    let resource_ctrl = crate::resources::ResourceController::new(&Config::config_dir());
+    let _admission = match resource_ctrl.try_admit_inference() {
+        Ok(guard) => guard,
+        Err((crate::resources::ResourceState::StudioReserved, _)) => {
+            bail!("Studio Mode active — run .resources resume to resume AI");
+        }
+        Err((_, msg)) => bail!("{msg}"),
+    };
     if with_embeddings {
         input.use_embeddings(abort_signal.clone()).await?;
     }
@@ -756,6 +1104,126 @@ async fn ask(
         Config::maybe_compress_session(config.clone());
         Ok(())
     }
+}
+
+pub(crate) fn cleanup_candidates_from_curation_queue(
+    queue_resp: &serde_json::Value,
+) -> (Vec<crate::knowledge::CleanupCandidateInput>, bool) {
+    use crate::knowledge::{CleanupAction, CleanupCandidateInput, CurationVerdict};
+
+    let q = &queue_resp["queue"];
+    let raw_items = q
+        .as_array()
+        .or_else(|| q["items"].as_array())
+        .or_else(|| q["candidates"].as_array())
+        .or_else(|| q["reviews"].as_array());
+
+    let mut candidates = Vec::new();
+    if let Some(items) = raw_items {
+        for (idx, item) in items.iter().take(20).enumerate() {
+            let id = item["id"]
+                .as_str()
+                .or_else(|| item["skill_id"].as_str())
+                .or_else(|| item["slug"].as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("curation-{}", idx + 1));
+            let title = item["title"]
+                .as_str()
+                .or_else(|| item["name"].as_str())
+                .or_else(|| item["subject"].as_str())
+                .unwrap_or(&id)
+                .to_string();
+            let verdict = match item["verdict"]
+                .as_str()
+                .or_else(|| item["status"].as_str())
+                .unwrap_or("WATCH")
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "KEEP" => CurationVerdict::Keep,
+                "KILL" | "REJECTED" | "EXPIRED" => CurationVerdict::Kill,
+                _ => CurationVerdict::Watch,
+            };
+            let action = match item["action"]
+                .as_str()
+                .unwrap_or(if verdict == CurationVerdict::Kill {
+                    "ARCHIVE"
+                } else {
+                    "DEINDEX"
+                })
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "DEDUPLICATE" => CleanupAction::Deduplicate,
+                "SEMANTIC_INVALIDATE" => CleanupAction::SemanticInvalidate,
+                "EXPIRE" => CleanupAction::Expire,
+                "ARCHIVE" => CleanupAction::Archive,
+                "DEINDEX" => CleanupAction::Deindex,
+                "CACHE_CLEAN" => CleanupAction::CacheClean,
+                "PHYSICAL_DELETE" => CleanupAction::PhysicalDelete,
+                _ => CleanupAction::Archive,
+            };
+            let shared_profiles = item["shared_profiles"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let reason = item["reason"]
+                .as_str()
+                .or_else(|| item["notes"].as_str())
+                .unwrap_or("Queued in CT112 SystemOne curation review")
+                .to_string();
+
+            candidates.push(CleanupCandidateInput {
+                id,
+                title,
+                action,
+                verdict,
+                shared_profiles,
+                protected: item["protected"].as_bool().unwrap_or(false),
+                retention_policy_confirmed: item["retention_policy_confirmed"]
+                    .as_bool()
+                    .unwrap_or(false),
+                explicit_authorization: item["explicit_authorization"].as_bool().unwrap_or(false),
+                reason,
+            });
+        }
+    }
+
+    if candidates.is_empty() {
+        let fixture = vec![
+            CleanupCandidateInput {
+                id: "fixture-expired-cache-001".to_string(),
+                title: "[Dry-Run Fixture] Expired local cache entry".to_string(),
+                action: CleanupAction::CacheClean,
+                verdict: CurationVerdict::Kill,
+                shared_profiles: vec![],
+                protected: false,
+                retention_policy_confirmed: true,
+                explicit_authorization: false,
+                reason: "Synthetic dry-run fixture (CT112 curation queue empty or offline)"
+                    .to_string(),
+            },
+            CleanupCandidateInput {
+                id: "fixture-kill-delete-guard-002".to_string(),
+                title: "[Dry-Run Fixture] KILL physical delete guard verification".to_string(),
+                action: CleanupAction::PhysicalDelete,
+                verdict: CurationVerdict::Kill,
+                shared_profiles: vec![],
+                protected: false,
+                retention_policy_confirmed: false,
+                explicit_authorization: false,
+                reason: "Synthetic dry-run fixture verifying KILL never auto-deletes physically"
+                    .to_string(),
+            },
+        ];
+        return (fixture, true);
+    }
+
+    (candidates, false)
 }
 
 fn unknown_command() -> Result<()> {

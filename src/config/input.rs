@@ -196,11 +196,83 @@ impl Input {
         if self.text.is_empty() {
             return Ok(());
         }
-        let rag = self.config.read().rag.clone();
+        let (rag, mode, fed_res, session_local_only, history_tokens_used, identity) = {
+            let cfg = self.config.read();
+            let local_only = cfg
+                .session
+                .as_ref()
+                .map(|s| s.local_only())
+                .unwrap_or(false);
+            let hist_tokens = cfg.session.as_ref().map(|s| s.tokens()).unwrap_or(0);
+            let id = crate::federation::FederationIdentity::from_config(
+                cfg.federation_profile.as_deref(),
+                cfg.federation_namespace.as_deref(),
+            );
+            (
+                cfg.rag.clone(),
+                cfg.cognitive_mode(),
+                cfg.federation_client(),
+                local_only,
+                hist_tokens,
+                id,
+            )
+        };
+        let model = self.role().model();
+        let budget = crate::federation::TokenBudget::compute(
+            model.max_input_tokens(),
+            model
+                .max_output_tokens()
+                .and_then(|v| usize::try_from(v).ok()),
+            history_tokens_used,
+        );
+
+        let mut context_blocks: Vec<String> = Vec::new();
+        let retrieved_at = chrono::Utc::now().to_rfc3339();
+
         if let Some(rag) = rag {
-            let result = Config::search_rag(&self.config, &rag, &self.text, abort_signal).await?;
-            self.patched_text = Some(result);
+            let result =
+                Config::search_rag(&self.config, &rag, &self.text, abort_signal.clone()).await?;
+            let budgeted =
+                crate::federation::truncate_to_token_budget(&result, budget.local_rag_tokens);
+            let wrapped = crate::federation::wrap_untrusted_context(
+                &format!("local-rag:{}", rag.name()),
+                &retrieved_at,
+                &budgeted,
+            );
+            if !wrapped.is_empty() {
+                context_blocks.push(wrapped);
+            }
             self.rag_name = Some(rag.name().to_string());
+        }
+
+        if !session_local_only && mode.uses_federation() {
+            if let Ok(fed) = fed_res {
+                let res = fed
+                    .fetch_context_with_identity(
+                        mode,
+                        &self.text,
+                        &budget,
+                        &identity,
+                        crate::federation::MemoryScope::Collective,
+                    )
+                    .await;
+                if !res.text.is_empty() {
+                    context_blocks.push(res.text);
+                } else if res.status.state == "offline" || res.status.state == "access_denied" {
+                    warn!(
+                        "Cognitive federation state '{}' ({}); continuing with local context",
+                        res.status.state,
+                        res.status.detail.unwrap_or_default()
+                    );
+                }
+            }
+        }
+
+        if !context_blocks.is_empty() {
+            self.patched_text = Some(crate::federation::build_grounded_prompt(
+                &context_blocks,
+                &self.text,
+            ));
         }
         Ok(())
     }

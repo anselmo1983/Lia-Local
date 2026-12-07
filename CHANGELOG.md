@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to **LIA Local AI** (fork of `sigoden/aichat` `v0.30.0`) are documented in this file.
+
+## [0.30.0-lia.s06] - 2026-12-07
+
+### Consolidated into Canonical `main` (S06)
+- **Cognitive Federation & Hardened Sessions (M1–M9, F10, F10.1, F10.2, F10.3):**
+  - Integrated `lia/cognitive-federation-m9` (`6d0a84d`), preserving protected production baseline `0.30.0-lia.6b86436` (`6b864361ec8ce12b7f5ad083c9a2afbe3dcb93d2`) as a direct commit ancestor.
+  - Full LIA OS contract integration: CT112 SystemOne, CT113 Memory/Knowledge, CT114 Research, CT201 Hermes Agent Runs API, CT202 Knowledge Vault, and CT220 MCP Hub (HTTP + stdio JSON-RPC).
+  - GPU & RAM Resource Controller (`src/resources/mod.rs`) with Release GPU & RAM, Studio Mode admission blocking, Resume AI, live telemetry, and idle-unload policy.
+  - Federated Knowledge Lifecycle (`src/knowledge/mod.rs`) with retrieval-first queries, SystemOne curation, Vault checksums, revalidation, and governed dry-run cleanup.
+  - Performance Governance F10.3 (`src/perf/mod.rs`, `scripts/s04-perf-gate.sh`) with Fast Path isolation, circuit breaker, backpressure, TTL caching, and zero aggressive polling.
+  - Security hardening (`src/serve.rs`): constant-time API auth, canonical origin/CORS allowlist, body size cap, path traversal guard, secret redaction, and fail-closed defaults.
+- **LIA Obsidian Zero-CDN Web UI (`92058ff`, `b790147`, `6d0a84d`):**
+  - 3-layer design system refactor (`docs/DESIGN_SYSTEM.md`) with 100% offline autonomy (zero external CDNs), minimalist initial screen, ambient halo, progressive disclosure, approval modals, and accessibility fixes.
+- **S06 Clean Refactor & Auditable Documentation:**
+  - Replaced local `file:///` links in `docs/LIA_WEB_UI_LIFECYCLE.md` and `docs/LIA_F3_1_RELEASE_ENGINEERING.md` with portable relative paths and updated stale architecture statements.
+  - Reconciled root `DESIGN.md` as a canonical pointer to `docs/DESIGN_SYSTEM.md` (eliminating v1/v2 spec drift).
+  - Updated `README.md` with LIA Local AI overview and documentation index.
+  - Added `docs/ARCHITECTURE_AND_OPERATIONS.md`, `docs/GITOPS_GOVERNANCE.md`, and `CHANGELOG.md`.
+
+## [0.30.0-lia.14128c8] - 2026-12-06 (PR #3)
+- Merged `lia/obsidian-studio-ui` (`110a1cb`): Obsidian Studio redesign for Playground, Arena, and SVG app icon (`assets/lia-local-ai.svg`).
+
+## [0.30.0-lia.30d69dc] - 2026-12-06 (PR #2)
+- Merged `lia/native-distribution` (`39d3776`) including F3.1 lifecycle hardening (`aac0cb3`): native `lia-local-ai-core` distribution, zero-fallback launcher, GitHub Actions release workflow (`.github/workflows/lia-release.yaml`), and atomic bundle installer with SHA-256 rollback.
+
+## [0.30.0-lia.f6b1301] - 2026-12-06 (PR #1)
+- Merged `lia/web-ui-lifecycle` (`403da24`) including F2 workbench redesign (`d401bae`): idempotent Web UI launcher, 13-case synthetic lifecycle test suite, and connection recovery states.
+
+## [0.30.0] - Upstream Base (`sigoden/aichat`)
+- Forked from `sigoden/aichat` `main` at `82976d349ad97ac9aae0655ad631dace5e2a6385`.

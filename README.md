@@ -1,4 +1,28 @@
-# AIChat: All-in-one LLM CLI Tool
+# LIA Local AI (Fork of `sigoden/aichat`)
+
+> **Canonical Branch:** `main` | **Upstream Base:** [`sigoden/aichat`](https://github.com/sigoden/aichat) `v0.30.0` (`82976d3`) | **Production UI:** `https://lia-local.home/playground`
+
+**LIA Local AI** is the local-first, privacy-preserving AI runtime, Web UI, CLI, and REPL built on `aichat`, integrating cleanly with the LIA OS federated ecosystem via explicit HTTP/JSON-RPC contracts (without duplicating external services).
+
+## LIA Local AI Capabilities
+- **100% Offline Web UI (Playground & Arena):** Zero-CDN LIA Obsidian design system ([`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md)), progressive disclosure, human-in-the-loop approval modals, and WCAG-hardened controls.
+- **GPU & RAM Resource Control (`src/resources/mod.rs`):** Release GPU & RAM, Studio Mode admission blocking, Resume AI, live telemetry, idle-unload policy, and zero involuntary model autoload.
+- **Cognitive Federation (`src/federation/mod.rs`):** Governed integration with CT112 SystemOne, CT113 Memory/Knowledge, CT114 Research, CT201 Hermes Agent, CT202 Knowledge Vault, and CT220 MCP Hub, with offline spooling and secret redaction.
+- **Federated Knowledge Lifecycle (`src/knowledge/mod.rs`):** Retrieval-first querying, SystemOne curation (`KEEP`/`WATCH`/`KILL`), Vault SHA-256 verification, revalidation, and governed dry-run cleanup.
+- **Performance Governance F10.3 (`src/perf/mod.rs`, `scripts/s04-perf-gate.sh`):** Fast Path isolation, circuit breaker, bounded concurrency, TTL caching, and zero aggressive polling.
+- **Native Distribution & Lifecycle (`scripts/lia-local-ai`, `scripts/build-release.sh`, `scripts/install-lia-local-ai.sh`):** Atomic user-space installation (`~/.local/bin/lia-local-ai-core`), zero silent fallback to `/usr/bin/aichat`, and SHA-256 verified rollback.
+
+## Documentation Index
+- **Architecture, Capabilities, Security, Performance & Runbook:** [`docs/ARCHITECTURE_AND_OPERATIONS.md`](docs/ARCHITECTURE_AND_OPERATIONS.md)
+- **GitOps, Branch Strategy, Release Process & S06 Traceability:** [`docs/GITOPS_GOVERNANCE.md`](docs/GITOPS_GOVERNANCE.md)
+- **Design System (LIA Obsidian):** [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md)
+- **Web UI Lifecycle Contract:** [`docs/LIA_WEB_UI_LIFECYCLE.md`](docs/LIA_WEB_UI_LIFECYCLE.md)
+- **Native Distribution & Release Engineering:** [`docs/LIA_F3_1_RELEASE_ENGINEERING.md`](docs/LIA_F3_1_RELEASE_ENGINEERING.md)
+- **Changelog:** [`CHANGELOG.md`](CHANGELOG.md)
+
+---
+
+## Upstream Reference — AIChat: All-in-one LLM CLI Tool
 
 [![CI](https://github.com/sigoden/aichat/actions/workflows/ci.yaml/badge.svg)](https://github.com/sigoden/aichat/actions/workflows/ci.yaml)
 [![Crates](https://img.shields.io/crates/v/aichat.svg)](https://crates.io/crates/aichat)

@@ -517,7 +517,13 @@ impl Rag {
             self.keyword_search(query, top_k, 0.0),
         );
 
-        let vector_search_results = vector_search_results?;
+        let vector_search_results = match vector_search_results {
+            Ok(results) => results,
+            Err(err) => {
+                warn!("Vector search unavailable (offline/embeddings error), falling back to local BM25: {err}");
+                vec![]
+            }
+        };
         debug!("vector_search_results: {vector_search_results:?}",);
         let vector_search_ids: Vec<DocumentId> =
             vector_search_results.into_iter().map(|(v, _)| v).collect();
@@ -529,30 +535,45 @@ impl Rag {
 
         let ids = match rerank_model {
             Some(model_id) => {
-                let model =
-                    Model::retrieve_model(&self.config.read(), model_id, ModelType::Reranker)?;
-                let client = init_client(&self.config, Some(model))?;
-                let ids: IndexSet<DocumentId> = [vector_search_ids, keyword_search_ids]
-                    .concat()
-                    .into_iter()
-                    .collect();
-                let mut documents = vec![];
-                let mut documents_ids = vec![];
-                for id in ids {
-                    if let Some(document) = self.data.get(id) {
-                        documents_ids.push(id);
-                        documents.push(document.page_content.to_string());
+                let rerank_res: Result<Vec<DocumentId>> = async {
+                    let model =
+                        Model::retrieve_model(&self.config.read(), model_id, ModelType::Reranker)?;
+                    let client = init_client(&self.config, Some(model))?;
+                    let ids: IndexSet<DocumentId> =
+                        [vector_search_ids.clone(), keyword_search_ids.clone()]
+                            .concat()
+                            .into_iter()
+                            .collect();
+                    let mut documents = vec![];
+                    let mut documents_ids = vec![];
+                    for id in ids {
+                        if let Some(document) = self.data.get(id) {
+                            documents_ids.push(id);
+                            documents.push(document.page_content.to_string());
+                        }
+                    }
+                    let data = RerankData::new(query.to_string(), documents, top_k);
+                    let list = client.rerank(&data).await.context("Failed to rerank")?;
+                    let ids: Vec<_> = list
+                        .into_iter()
+                        .take(top_k)
+                        .filter_map(|item| documents_ids.get(item.index).cloned())
+                        .collect();
+                    debug!("rerank_ids: {ids:?}");
+                    Ok(ids)
+                }
+                .await;
+                match rerank_res {
+                    Ok(ids) => ids,
+                    Err(err) => {
+                        warn!("Reranker unavailable, falling back to local RRF/BM25: {err}");
+                        reciprocal_rank_fusion(
+                            vec![vector_search_ids, keyword_search_ids],
+                            vec![1.125, 1.0],
+                            top_k,
+                        )
                     }
                 }
-                let data = RerankData::new(query.to_string(), documents, top_k);
-                let list = client.rerank(&data).await.context("Failed to rerank")?;
-                let ids: Vec<_> = list
-                    .into_iter()
-                    .take(top_k)
-                    .filter_map(|item| documents_ids.get(item.index).cloned())
-                    .collect();
-                debug!("rerank_ids: {ids:?}");
-                ids
             }
             None => {
                 let ids = reciprocal_rank_fusion(
@@ -994,10 +1015,7 @@ fn reciprocal_rank_fusion(
 ) -> Vec<DocumentId> {
     let rrf_k = top_k * 2;
     let mut map: IndexMap<DocumentId, f32> = IndexMap::new();
-    for (document_ids, weight) in list_of_document_ids
-        .into_iter()
-        .zip(list_of_weights.into_iter())
-    {
+    for (document_ids, weight) in list_of_document_ids.into_iter().zip(list_of_weights) {
         for (index, &item) in document_ids.iter().enumerate() {
             *map.entry(item).or_default() += (1.0 / ((rrf_k + index + 1) as f32)) * weight;
         }
