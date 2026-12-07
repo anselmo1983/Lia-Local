@@ -276,6 +276,7 @@ impl ResourceController {
         self.persist_locked(&mut guard)
     }
 
+    #[allow(dead_code)]
     pub fn is_idle_unload_due(&self) -> bool {
         let guard = self.inner.lock();
         let Some(threshold_secs) = guard.idle_unload_seconds else {
