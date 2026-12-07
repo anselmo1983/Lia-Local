@@ -9,11 +9,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
-pub const DEFAULT_POLYSTRATA_URL: &str = "http://127.0.0.1:18089";
-pub const DEFAULT_LLAMA_URL: &str = "http://127.0.0.1:11435";
+pub const DEFAULT_POLYSTRATA_URL: &str = "http://127.0.0.1:18090";
+pub const DEFAULT_LLAMA_URL: &str = "http://127.0.0.1:18085";
+
+const TELEMETRY_PROBE_TIMEOUT_MS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -110,6 +112,8 @@ pub struct ResourceStatusSnapshot {
     pub last_reclaimed_ram_mib: i64,
     pub last_results: Vec<RuntimeActionResult>,
     pub telemetry: TelemetrySnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciliation_warning: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -147,6 +151,8 @@ struct InnerState {
     last_reclaimed_ram_mib: i64,
     last_results: Vec<RuntimeActionResult>,
     events: Vec<ResourceEvent>,
+    last_activity: Instant,
+    last_state_mtime: Option<SystemTime>,
 }
 
 #[derive(Clone)]
@@ -165,6 +171,7 @@ impl Drop for AdmissionGuard {
     fn drop(&mut self) {
         let mut guard = self.inner.lock();
         guard.active_requests = guard.active_requests.saturating_sub(1);
+        guard.last_activity = Instant::now();
         if guard.active_requests == 0 && guard.state == ResourceState::InferenceActive {
             guard.state = ResourceState::Available;
         }
@@ -186,6 +193,7 @@ impl ResourceController {
 
         let (state, reservation, idle_unload_seconds, reclaimed_vram, reclaimed_ram, last_results) =
             load_persisted_state_fail_closed(&state_file);
+        let last_state_mtime = fs::metadata(&state_file).and_then(|m| m.modified()).ok();
 
         let initial_event = ResourceEvent {
             timestamp: chrono::Utc::now().to_rfc3339(),
@@ -207,6 +215,8 @@ impl ResourceController {
                 last_reclaimed_ram_mib: reclaimed_ram,
                 last_results,
                 events: vec![initial_event],
+                last_activity: Instant::now(),
+                last_state_mtime,
             })),
         }
     }
@@ -222,6 +232,7 @@ impl ResourceController {
             | ResourceState::PartialRelease => {
                 guard.active_requests = guard.active_requests.saturating_add(1);
                 guard.state = ResourceState::InferenceActive;
+                guard.last_activity = Instant::now();
                 Ok(AdmissionGuard {
                     inner: self.inner.clone(),
                 })
@@ -256,12 +267,72 @@ impl ResourceController {
     pub fn set_idle_unload_seconds(&self, seconds: Option<u64>) -> Result<()> {
         let mut guard = self.inner.lock();
         guard.idle_unload_seconds = seconds;
+        guard.last_activity = Instant::now();
         push_event(
             &mut guard,
             "policy_updated",
             format!("idle_unload_seconds={seconds:?}"),
         );
-        persist_state_atomic(&self.state_file, &guard)
+        self.persist_locked(&mut guard)
+    }
+
+    pub fn is_idle_unload_due(&self) -> bool {
+        let guard = self.inner.lock();
+        let Some(threshold_secs) = guard.idle_unload_seconds else {
+            return false;
+        };
+        if threshold_secs == 0
+            || guard.active_requests > 0
+            || guard.state != ResourceState::Available
+        {
+            return false;
+        }
+        guard.last_activity.elapsed() >= Duration::from_secs(threshold_secs)
+    }
+
+    pub fn reload_state_if_disk_newer(&self) {
+        let Ok(meta) = fs::metadata(&self.state_file) else {
+            return;
+        };
+        let Ok(disk_mtime) = meta.modified() else {
+            return;
+        };
+        let mut guard = self.inner.lock();
+        if guard.active_requests > 0
+            || matches!(
+                guard.state,
+                ResourceState::Draining | ResourceState::Unloading
+            )
+        {
+            return;
+        }
+        let is_newer = match guard.last_state_mtime {
+            Some(prev) => disk_mtime > prev,
+            None => true,
+        };
+        if !is_newer {
+            return;
+        }
+        let (state, reservation, idle_unload_seconds, reclaimed_vram, reclaimed_ram, last_results) =
+            load_persisted_state_fail_closed(&self.state_file);
+        guard.state = state;
+        guard.reservation = reservation;
+        guard.idle_unload_seconds = idle_unload_seconds;
+        guard.last_reclaimed_vram_mib = reclaimed_vram;
+        guard.last_reclaimed_ram_mib = reclaimed_ram;
+        guard.last_results = last_results;
+        guard.last_state_mtime = Some(disk_mtime);
+        push_event(
+            &mut guard,
+            "state_reloaded_from_disk",
+            format!("Reloaded newer persisted state ({state})"),
+        );
+    }
+
+    fn persist_locked(&self, guard: &mut InnerState) -> Result<()> {
+        persist_state_atomic(&self.state_file, guard)?;
+        guard.last_state_mtime = fs::metadata(&self.state_file).and_then(|m| m.modified()).ok();
+        Ok(())
     }
 
     pub fn current_state(&self) -> ResourceState {
@@ -273,8 +344,15 @@ impl ResourceController {
     }
 
     pub async fn status(&self) -> ResourceStatusSnapshot {
+        self.reload_state_if_disk_newer();
         let telemetry = self.collect_telemetry().await;
+        let active_gpu_pids = read_active_ai_gpu_pids();
         let guard = self.inner.lock();
+        let reconciliation_warning = reconcile_physical_logical_state(
+            guard.state,
+            &telemetry.resident_models,
+            &active_gpu_pids,
+        );
         ResourceStatusSnapshot {
             state: guard.state,
             active_requests: guard.active_requests,
@@ -284,6 +362,7 @@ impl ResourceController {
             last_reclaimed_ram_mib: guard.last_reclaimed_ram_mib,
             last_results: guard.last_results.clone(),
             telemetry,
+            reconciliation_warning,
         }
     }
 
@@ -369,7 +448,7 @@ impl ResourceController {
                 guard.state, guard.last_reclaimed_vram_mib, guard.last_reclaimed_ram_mib
             );
             push_event(&mut guard, "release_completed", detail);
-            let _ = persist_state_atomic(&self.state_file, &guard);
+            let _ = self.persist_locked(&mut guard);
         }
 
         Ok(self.status().await)
@@ -405,7 +484,7 @@ impl ResourceController {
                 "studio_reserve_requested",
                 format!("owner={} reason={}", reservation.owner, reservation.reason),
             );
-            persist_state_atomic(&self.state_file, &guard)?;
+            self.persist_locked(&mut guard)?;
         }
 
         let snap = self.release_resources(drain_timeout_ms).await?;
@@ -418,7 +497,7 @@ impl ResourceController {
                     "studio_reserved",
                     "GPU reserved for Studio Mode",
                 );
-                let _ = persist_state_atomic(&self.state_file, &guard);
+                let _ = self.persist_locked(&mut guard);
             }
         }
         Ok(ResourceStatusSnapshot {
@@ -431,6 +510,7 @@ impl ResourceController {
         {
             let mut guard = self.inner.lock();
             guard.reservation = None;
+            guard.last_activity = Instant::now();
             guard.state = if guard.active_requests > 0 {
                 ResourceState::InferenceActive
             } else {
@@ -441,7 +521,7 @@ impl ResourceController {
                 "ai_resumed",
                 "Studio reservation cleared; local AI admission available",
             );
-            persist_state_atomic(&self.state_file, &guard)?;
+            self.persist_locked(&mut guard)?;
         }
         Ok(self.status().await)
     }
@@ -657,7 +737,13 @@ impl ResourceController {
 
     async fn query_ollama_resident_models(&self) -> Vec<ResidentModelInfo> {
         let ps_url = format!("{}/api/ps", self.endpoints.ollama_url.trim_end_matches('/'));
-        let Ok(resp) = self.http.get(&ps_url).send().await else {
+        let Ok(resp) = self
+            .http
+            .get(&ps_url)
+            .timeout(Duration::from_millis(TELEMETRY_PROBE_TIMEOUT_MS))
+            .send()
+            .await
+        else {
             return vec![];
         };
         if !resp.status().is_success() {
@@ -687,11 +773,85 @@ impl ResourceController {
             .unwrap_or_default()
     }
 
+    async fn query_polystrata_resident_models(&self) -> Vec<ResidentModelInfo> {
+        let base = self.endpoints.polystrata_url.trim_end_matches('/');
+        let timeout = Duration::from_millis(TELEMETRY_PROBE_TIMEOUT_MS);
+        let models_url = format!("{base}/v1/models");
+        if let Ok(resp) = self.http.get(&models_url).timeout(timeout).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    let parsed = parse_openai_or_runtime_models(&val, "polystrata");
+                    if !parsed.is_empty() {
+                        return parsed;
+                    }
+                }
+            }
+        }
+        let health_url = format!("{base}/health");
+        if let Ok(resp) = self.http.get(&health_url).timeout(timeout).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(model) = val["model"]
+                        .as_str()
+                        .or_else(|| val["active_model"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return vec![ResidentModelInfo {
+                            runtime: "polystrata".into(),
+                            model: model.to_string(),
+                            size_mib: None,
+                        }];
+                    }
+                }
+            }
+        }
+        vec![]
+    }
+
+    async fn query_llama_resident_models(&self) -> Vec<ResidentModelInfo> {
+        let base = self.endpoints.llama_url.trim_end_matches('/');
+        let timeout = Duration::from_millis(TELEMETRY_PROBE_TIMEOUT_MS);
+        let models_url = format!("{base}/v1/models");
+        if let Ok(resp) = self.http.get(&models_url).timeout(timeout).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    let parsed = parse_openai_or_runtime_models(&val, "llama.cpp");
+                    if !parsed.is_empty() {
+                        return parsed;
+                    }
+                }
+            }
+        }
+        let health_url = format!("{base}/health");
+        if let Ok(resp) = self.http.get(&health_url).timeout(timeout).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if val["status"].as_str() == Some("ok") {
+                        return vec![ResidentModelInfo {
+                            runtime: "llama.cpp".into(),
+                            model: "llama.cpp:active".into(),
+                            size_mib: None,
+                        }];
+                    }
+                }
+            }
+        }
+        vec![]
+    }
+
     async fn collect_telemetry(&self) -> TelemetrySnapshot {
         let gpu = read_nvidia_gpu_telemetry();
         let (ram_total_mib, ram_available_mib) = read_proc_meminfo();
         let inference_pss_mib = read_inference_pss_mib();
-        let resident_models = self.query_ollama_resident_models().await;
+        let (ollama_models, poly_models, llama_models) = tokio::join!(
+            self.query_ollama_resident_models(),
+            self.query_polystrata_resident_models(),
+            self.query_llama_resident_models(),
+        );
+        let mut resident_models = ollama_models;
+        resident_models.extend(poly_models);
+        resident_models.extend(llama_models);
 
         TelemetrySnapshot {
             gpu_name: gpu.name,
@@ -797,6 +957,117 @@ fn persist_state_atomic(path: &Path, state: &InnerState) -> Result<()> {
     }
     fs::rename(&tmp, path).context("Failed to atomically persist resource_state.json")?;
     Ok(())
+}
+
+fn parse_openai_or_runtime_models(val: &Value, runtime: &str) -> Vec<ResidentModelInfo> {
+    let arr = val["data"]
+        .as_array()
+        .or_else(|| val["models"].as_array())
+        .or_else(|| val.as_array());
+    let Some(items) = arr else {
+        return vec![];
+    };
+    items
+        .iter()
+        .filter(|m| m["status"].as_str() != Some("unloaded"))
+        .filter_map(|m| {
+            let name = m["id"]
+                .as_str()
+                .or_else(|| m["name"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let size_mib = m["size_vram"]
+                .as_u64()
+                .or_else(|| m["size"].as_u64())
+                .map(|b| b / (1024 * 1024));
+            Some(ResidentModelInfo {
+                runtime: runtime.to_string(),
+                model: name.to_string(),
+                size_mib,
+            })
+        })
+        .collect()
+}
+
+pub fn reconcile_physical_logical_state(
+    state: ResourceState,
+    resident_models: &[ResidentModelInfo],
+    active_gpu_pids: &[String],
+) -> Option<String> {
+    if !matches!(
+        state,
+        ResourceState::Released | ResourceState::StudioReserved
+    ) {
+        return None;
+    }
+    if resident_models.is_empty() && active_gpu_pids.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if !resident_models.is_empty() {
+        let names = resident_models
+            .iter()
+            .map(|m| format!("{}:{}", m.runtime, m.model))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(format!(
+            "{} resident model(s) still loaded ({names})",
+            resident_models.len()
+        ));
+    }
+    if !active_gpu_pids.is_empty() {
+        parts.push(format!(
+            "{} active AI GPU process(es) ({})",
+            active_gpu_pids.len(),
+            active_gpu_pids.join(", ")
+        ));
+    }
+    Some(format!(
+        "PHYSICAL_LOGICAL_DRIFT: logical state is {state}, but {}",
+        parts.join(" and ")
+    ))
+}
+
+pub fn parse_nvidia_compute_apps(content: &str) -> Vec<String> {
+    let mut active = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let pid = parts[0];
+        let proc_name = parts[1];
+        let lower = proc_name.to_ascii_lowercase();
+        let is_ai_runtime = lower.contains("ollama")
+            || lower.contains("llama")
+            || lower.contains("polystrata")
+            || lower.contains("strata");
+        if is_ai_runtime {
+            let mem = parts.get(2).copied().unwrap_or("?");
+            active.push(format!("{proc_name} (pid={pid}, vram={mem}MiB)"));
+        }
+    }
+    active
+}
+
+fn read_active_ai_gpu_pids() -> Vec<String> {
+    let Ok(out) = Command::new("nvidia-smi")
+        .args([
+            "--query-compute-apps=pid,process_name,used_gpu_memory",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+    else {
+        return vec![];
+    };
+    if !out.status.success() {
+        return vec![];
+    }
+    parse_nvidia_compute_apps(&String::from_utf8_lossy(&out.stdout))
 }
 
 #[derive(Default)]
@@ -969,6 +1240,118 @@ mod tests {
         let resumed = ctrl_restarted.resume_ai().await.unwrap();
         assert_eq!(resumed.state, ResourceState::Available);
         assert!(ctrl_restarted.try_admit_inference().is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_default_fabric_urls_match_unified_runtime() {
+        assert_eq!(DEFAULT_OLLAMA_URL, "http://127.0.0.1:11434");
+        assert_eq!(DEFAULT_POLYSTRATA_URL, "http://127.0.0.1:18090");
+        assert_eq!(DEFAULT_LLAMA_URL, "http://127.0.0.1:18085");
+    }
+
+    #[test]
+    fn test_is_idle_unload_due_conditions() {
+        let dir = std::env::temp_dir().join(format!("lia_res_idle_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let ctrl = ResourceController::new(&dir);
+
+        // Immediately after init, idle threshold (300s) has not elapsed.
+        assert!(!ctrl.is_idle_unload_due());
+
+        // Disabled when idle_unload_seconds is None or 0.
+        ctrl.set_idle_unload_seconds(None).unwrap();
+        assert!(!ctrl.is_idle_unload_due());
+        ctrl.set_idle_unload_seconds(Some(0)).unwrap();
+        assert!(!ctrl.is_idle_unload_due());
+
+        // Due when idle_unload_seconds > 0, active_requests == 0, state == Available, and elapsed.
+        ctrl.set_idle_unload_seconds(Some(10)).unwrap();
+        if let Some(past) = Instant::now().checked_sub(Duration::from_secs(30)) {
+            ctrl.inner.lock().last_activity = past;
+            assert!(ctrl.is_idle_unload_due());
+
+            // Active inference blocks idle unload.
+            let guard = ctrl.try_admit_inference().unwrap();
+            ctrl.inner.lock().last_activity = past;
+            assert!(!ctrl.is_idle_unload_due());
+            drop(guard);
+
+            // Dropping guard refreshes last_activity.
+            assert!(!ctrl.is_idle_unload_due());
+
+            // Non-Available states (e.g. Released) are not due for idle unload.
+            {
+                let mut inner = ctrl.inner.lock();
+                inner.state = ResourceState::Released;
+                inner.last_activity = past;
+            }
+            assert!(!ctrl.is_idle_unload_due());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_physical_logical_reconciliation_and_disk_reload() {
+        let models = vec![ResidentModelInfo {
+            runtime: "ollama".into(),
+            model: "qwen3:8b".into(),
+            size_mib: Some(5120),
+        }];
+        let gpu_pids = parse_nvidia_compute_apps(
+            "1234, /usr/bin/llama-server, 4096\n5678, /usr/bin/Xorg, 128\n",
+        );
+        assert_eq!(gpu_pids.len(), 1);
+        assert!(gpu_pids[0].contains("llama-server"));
+
+        // Available state has no drift warning even with resident models.
+        let no_warn =
+            reconcile_physical_logical_state(ResourceState::Available, &models, &gpu_pids);
+        assert!(no_warn.is_none());
+
+        // Released / StudioReserved with resident models or AI GPU PIDs surfaces a warning.
+        let warn_released =
+            reconcile_physical_logical_state(ResourceState::Released, &models, &[]).unwrap();
+        assert!(warn_released.contains("PHYSICAL_LOGICAL_DRIFT"));
+        assert!(warn_released.contains("qwen3:8b"));
+
+        let warn_studio =
+            reconcile_physical_logical_state(ResourceState::StudioReserved, &[], &gpu_pids)
+                .unwrap();
+        assert!(warn_studio.contains("PHYSICAL_LOGICAL_DRIFT"));
+        assert!(warn_studio.contains("llama-server"));
+
+        // Clean Released state with no models and no AI GPU PIDs has no warning.
+        assert!(reconcile_physical_logical_state(ResourceState::Released, &[], &[]).is_none());
+
+        // Cross-process disk reload updates state when resource_state.json is newer.
+        let dir = std::env::temp_dir().join(format!("lia_res_reload_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let ctrl = ResourceController::new(&dir);
+        assert_eq!(ctrl.current_state(), ResourceState::Available);
+
+        let persisted = PersistedResourceState {
+            state: ResourceState::StudioReserved,
+            reservation: Some(ReservationInfo {
+                owner: "cli".into(),
+                reason: "studio".into(),
+                job_id: None,
+                reserved_at: chrono::Utc::now().to_rfc3339(),
+            }),
+            idle_unload_seconds: Some(120),
+            last_reclaimed_vram_mib: 0,
+            last_reclaimed_ram_mib: 0,
+            last_results: vec![],
+        };
+        fs::write(
+            dir.join("resource_state.json"),
+            serde_json::to_string_pretty(&persisted).unwrap(),
+        )
+        .unwrap();
+        ctrl.reload_state_if_disk_newer();
+        assert_eq!(ctrl.current_state(), ResourceState::StudioReserved);
 
         let _ = fs::remove_dir_all(&dir);
     }

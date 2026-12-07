@@ -82,6 +82,8 @@ pub struct CurationDecision {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault_artifact_ref: Option<String>,
     pub reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub evaluated_at: String,
 }
 
@@ -435,11 +437,10 @@ impl KnowledgeLifecycleClient {
         if decision.eligible_for_promotion && input.approved_for_promotion {
             if let Some(ref skill_id) = input.skill_id {
                 let url = format!("{}/v1/skills/{}/promote-vault", self.base_url, skill_id);
-                if let Ok(resp) = self
+                match self
                     .apply_headers(
                         self.http.post(&url).json(&json!({
                             "checksum_sha256": decision.checksum_sha256,
-                            "vault_artifact_ref": decision.vault_artifact_ref,
                         })),
                         identity,
                         input.scope,
@@ -447,11 +448,49 @@ impl KnowledgeLifecycleClient {
                     .send()
                     .await
                 {
-                    if resp.status().is_success() {
+                    Ok(resp) if resp.status().is_success() => {
+                        let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+                        let verified_ref = body["vault_ref"]
+                            .as_str()
+                            .or_else(|| body["artifact_ref"].as_str())
+                            .or_else(|| body["vault_artifact_ref"].as_str())
+                            .or_else(|| body["id"].as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| {
+                                format!("ct112:vault:sha256:{}", &decision.checksum_sha256[..16])
+                            });
                         decision.promoted = true;
                         decision.stage = "STORE".into();
+                        decision.vault_artifact_ref = Some(verified_ref);
+                    }
+                    Ok(resp) => {
+                        let code = resp.status();
+                        let detail = format!(
+                            "CT112 promote-vault returned non-2xx HTTP {code}; promotion not applied"
+                        );
+                        decision.promoted = false;
+                        decision.vault_artifact_ref = None;
+                        decision.notes.push(detail.clone());
+                        decision.reasons.push(detail);
+                    }
+                    Err(err) => {
+                        let detail = format!(
+                            "CT112 promote-vault request failed: {err}; promotion not applied"
+                        );
+                        decision.promoted = false;
+                        decision.vault_artifact_ref = None;
+                        decision.notes.push(detail.clone());
+                        decision.reasons.push(detail);
                     }
                 }
+            } else {
+                let detail =
+                    "Promotion approved but skill_id is missing; promotion skipped".to_string();
+                decision.vault_artifact_ref = None;
+                decision.notes.push(detail.clone());
+                decision.reasons.push(detail);
             }
         }
         decision
@@ -477,6 +516,7 @@ pub fn evaluate_candidate(input: &CuratedCandidateInput) -> CurationDecision {
             checksum_sha256,
             vault_artifact_ref: None,
             reasons,
+            notes: Vec::new(),
             evaluated_at,
         };
     }
@@ -502,6 +542,7 @@ pub fn evaluate_candidate(input: &CuratedCandidateInput) -> CurationDecision {
             checksum_sha256,
             vault_artifact_ref: None,
             reasons,
+            notes: Vec::new(),
             evaluated_at,
         };
     }
@@ -524,12 +565,12 @@ pub fn evaluate_candidate(input: &CuratedCandidateInput) -> CurationDecision {
             checksum_sha256,
             vault_artifact_ref: None,
             reasons,
+            notes: Vec::new(),
             evaluated_at,
         };
     }
 
     reasons.push("Verified provenance, non-duplicate, valid scope -> KEEP".into());
-    let vault_ref = format!("ct202:vault:sha256:{}", &checksum_sha256[..16]);
     CurationDecision {
         stage: "CURATE".into(),
         verdict: CurationVerdict::Keep,
@@ -537,8 +578,9 @@ pub fn evaluate_candidate(input: &CuratedCandidateInput) -> CurationDecision {
         promoted: false,
         physical_delete_authorized: false,
         checksum_sha256,
-        vault_artifact_ref: Some(vault_ref),
+        vault_artifact_ref: None,
         reasons,
+        notes: Vec::new(),
         evaluated_at,
     }
 }
@@ -655,7 +697,7 @@ mod tests {
         });
         assert_eq!(keep.verdict, CurationVerdict::Keep);
         assert!(keep.eligible_for_promotion);
-        assert!(keep.vault_artifact_ref.is_some());
+        assert!(keep.vault_artifact_ref.is_none());
         assert!(!keep.physical_delete_authorized);
 
         let watch = evaluate_candidate(&CuratedCandidateInput {
@@ -734,5 +776,86 @@ mod tests {
         assert!(plan.items[0].blocked);
         assert!(plan.items[1].blocked);
         assert!(!plan.items[2].blocked);
+    }
+
+    #[tokio::test]
+    async fn test_promotion_failure_leaves_vault_ref_none_and_records_note() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let identity = FederationIdentity::from_config(None, None);
+        let input = CuratedCandidateInput {
+            title: "Verified Runbook".into(),
+            content: "Canonical runbook content for promotion verification.".into(),
+            sources: vec!["CT112:/health".into()],
+            scope: MemoryScope::Collective,
+            local_only: false,
+            contradictory: false,
+            expired: false,
+            duplicate: false,
+            approved_for_promotion: true,
+            skill_id: Some("skill-42".into()),
+        };
+
+        // 1. Unreachable CT112 endpoint -> vault_artifact_ref must be None and error recorded in notes.
+        let unreachable = KnowledgeLifecycleClient::new("http://127.0.0.1:19997", 500);
+        let failed = unreachable
+            .evaluate_and_optionally_promote(&input, &identity)
+            .await;
+        assert_eq!(failed.verdict, CurationVerdict::Keep);
+        assert!(!failed.promoted);
+        assert!(failed.vault_artifact_ref.is_none());
+        assert!(failed.notes.iter().any(|n| n.contains("promote-vault request failed")));
+
+        // 2. Non-2xx response -> vault_artifact_ref must be None and HTTP error recorded in notes.
+        let err_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let err_addr = err_listener.local_addr().unwrap();
+        let err_server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = err_listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp =
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let bad_gateway = KnowledgeLifecycleClient::new(&format!("http://{err_addr}"), 2000);
+        let non_2xx = bad_gateway
+            .evaluate_and_optionally_promote(&input, &identity)
+            .await;
+        assert!(!non_2xx.promoted);
+        assert!(non_2xx.vault_artifact_ref.is_none());
+        assert!(non_2xx.notes.iter().any(|n| n.contains("502")));
+        let _ = err_server.join();
+
+        // 3. Verified 2xx response with vault_ref -> populates vault_artifact_ref and promotes.
+        let ok_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ok_addr = ok_listener.local_addr().unwrap();
+        let ok_server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = ok_listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"vault_ref":"ct112:vault:verified-42"}"#;
+                let len = body.len();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let ok_client = KnowledgeLifecycleClient::new(&format!("http://{ok_addr}"), 2000);
+        let promoted = ok_client
+            .evaluate_and_optionally_promote(&input, &identity)
+            .await;
+        assert!(promoted.promoted);
+        assert_eq!(promoted.stage, "STORE");
+        assert_eq!(
+            promoted.vault_artifact_ref.as_deref(),
+            Some("ct112:vault:verified-42")
+        );
+        assert!(promoted.notes.is_empty());
+        let _ = ok_server.join();
     }
 }

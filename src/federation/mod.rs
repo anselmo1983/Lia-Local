@@ -1261,23 +1261,23 @@ impl FederationClient {
             };
         }
 
-        if let Some(meta) = catalog.skills.iter().find(|s| s.id == skill_id) {
-            if !meta.safe && !req.approved_sensitive {
-                return CapabilityExecutionRecord {
-                    id: exec_id,
-                    timestamp,
-                    kind: "skill".into(),
-                    target: skill_id.to_string(),
-                    service: "CT112".into(),
-                    profile_id: req.identity.profile_id.clone(),
-                    status: "approval_required".into(),
-                    duration_ms: start.elapsed().as_millis() as u64,
-                    result: json!({
-                        "error": "APPROVAL_REQUIRED",
-                        "message": "Skill is not marked safe; explicit user approval is required",
-                    }),
-                };
-            }
+        if let Some((err_code, message)) =
+            check_skill_safety(&catalog.skills, skill_id, req.approved_sensitive)
+        {
+            return CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "skill".into(),
+                target: skill_id.to_string(),
+                service: "CT112".into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "approval_required".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({
+                    "error": err_code,
+                    "message": message,
+                }),
+            };
         }
 
         let url = format!("{}/agent/skill/run", self.base_url);
@@ -1387,6 +1387,25 @@ impl FederationClient {
                 result: json!({ "error": err.to_string() }),
             },
         }
+    }
+}
+
+fn check_skill_safety(
+    skills: &[DiscoveredSkill],
+    skill_id: &str,
+    approved_sensitive: bool,
+) -> Option<(&'static str, &'static str)> {
+    match skills.iter().find(|s| s.id == skill_id) {
+        Some(meta) if meta.safe || approved_sensitive => None,
+        Some(_) => Some((
+            "APPROVAL_REQUIRED",
+            "Skill is not marked safe; explicit user approval is required",
+        )),
+        None if approved_sensitive => None,
+        None => Some((
+            "APPROVAL_REQUIRED",
+            "Skill is not listed in the discovered capability catalog; explicit user approval is required (fail-closed)",
+        )),
     }
 }
 
@@ -1713,5 +1732,85 @@ mod tests {
         let without_aux = format_decision_denied_context(None);
         assert!(without_aux.contains("DECISION_DENIED"));
         assert!(!without_aux.contains("Auxiliary Hybrid Context"));
+    }
+
+    #[test]
+    fn test_skill_safety_fail_closed_for_unknown_skill() {
+        let skills = vec![
+            DiscoveredSkill {
+                id: "safe_echo".into(),
+                name: "Safe Echo".into(),
+                description: "Read-only echo".into(),
+                category: "general".into(),
+                safe: true,
+                tool: "echo".into(),
+            },
+            DiscoveredSkill {
+                id: "shell_exec".into(),
+                name: "Shell Exec".into(),
+                description: "Sensitive shell command".into(),
+                category: "ops".into(),
+                safe: false,
+                tool: "shell".into(),
+            },
+        ];
+
+        assert!(check_skill_safety(&skills, "safe_echo", false).is_none());
+        assert!(check_skill_safety(&skills, "shell_exec", false).is_some());
+        assert!(check_skill_safety(&skills, "shell_exec", true).is_none());
+
+        // Unknown/unlisted skill MUST fail-closed when approved_sensitive == false.
+        let blocked = check_skill_safety(&skills, "unlisted_skill", false).unwrap();
+        assert_eq!(blocked.0, "APPROVAL_REQUIRED");
+        assert!(check_skill_safety(&skills, "unlisted_skill", true).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_execute_skill_blocks_unknown_skill_without_approval() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = if req.contains("/agent/skills") {
+                        r#"{"skills":{"safe_echo":{"name":"Safe Echo","description":"Echo","category":"general","safe":true,"tool":"echo"}}}"#
+                    } else if req.contains("/agent/capability-registry") {
+                        r#"{"schema":"v1","version":"1.0","counts":{},"routable":["safe_echo"]}"#
+                    } else {
+                        r#"{}"#
+                    };
+                    let len = body.len();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let client = FederationClient::new(Some(&format!("http://{addr}")), Some(3000)).unwrap();
+        let identity = FederationIdentity::from_config(None, None);
+        let rec = client
+            .execute_skill(SkillRunRequest {
+                skill_id: "unknown_unlisted_skill",
+                input: "test",
+                args: json!({}),
+                approved_sensitive: false,
+                local_only: false,
+                identity: &identity,
+            })
+            .await;
+
+        assert_eq!(rec.status, "approval_required");
+        assert_eq!(rec.result["error"], "APPROVAL_REQUIRED");
+        let _ = server.join();
     }
 }
