@@ -556,18 +556,91 @@ pub async fn run_repl_command(
                 println!("{}", serde_json::to_string_pretty(&snap)?);
             }
             ".capabilities" => {
-                let (fed, identity) = {
+                let (fed, identity, local_only, profile) = {
                     let cfg = config.read();
+                    let lo = cfg
+                        .session
+                        .as_ref()
+                        .map(|s| s.local_only())
+                        .unwrap_or(false);
                     (
                         cfg.federation_client()?,
                         crate::federation::FederationIdentity::from_config(
                             cfg.federation_profile.as_deref(),
                             cfg.federation_namespace.as_deref(),
                         ),
+                        lo,
+                        cfg.federation_profile.clone(),
                     )
                 };
-                let catalog = fed.discover_capabilities(&identity).await;
-                println!("{}", serde_json::to_string_pretty(&catalog)?);
+                match split_first_arg(args) {
+                    Some(("mcp", rest)) => {
+                        let mcp = crate::federation::McpHubClient::from_env(fed.base_url(), None);
+                        match split_first_arg(rest) {
+                            Some(("call", Some(tool_name))) => {
+                                let rec = mcp
+                                    .call_tool(crate::federation::McpCallRequest {
+                                        tool_name,
+                                        arguments: serde_json::json!({}),
+                                        approved_sensitive: false,
+                                        local_only,
+                                        identity: &identity,
+                                    })
+                                    .await;
+                                println!("{}", serde_json::to_string_pretty(&rec)?);
+                            }
+                            _ => {
+                                let catalog = mcp.discover_tools(&identity).await;
+                                println!("{}", serde_json::to_string_pretty(&catalog)?);
+                            }
+                        }
+                    }
+                    Some(("job", rest)) => {
+                        let hermes = crate::federation::HermesRunsClient::from_env(None);
+                        match split_first_arg(rest) {
+                            Some(("submit", Some(prompt))) => {
+                                let job = hermes
+                                    .submit_job(
+                                        &crate::federation::HermesJobSubmitRequest {
+                                            prompt: prompt.to_string(),
+                                            model: None,
+                                            profile,
+                                            idempotency_key: None,
+                                            metadata: serde_json::json!({ "surface": "repl" }),
+                                        },
+                                        &identity,
+                                        local_only,
+                                    )
+                                    .await;
+                                println!("{}", serde_json::to_string_pretty(&job)?);
+                            }
+                            Some(("status", Some(run_id))) => {
+                                let job = hermes
+                                    .get_job_status(
+                                        run_id,
+                                        profile.as_deref(),
+                                        &identity,
+                                        local_only,
+                                    )
+                                    .await;
+                                println!("{}", serde_json::to_string_pretty(&job)?);
+                            }
+                            Some(("cancel", Some(run_id))) => {
+                                let job = hermes
+                                    .cancel_job(run_id, profile.as_deref(), &identity, local_only)
+                                    .await;
+                                println!("{}", serde_json::to_string_pretty(&job)?);
+                            }
+                            _ => println!(
+                                "Usage: .capabilities job submit <prompt> | status <run_id> | cancel <run_id>"
+                            ),
+                        }
+                    }
+                    _ => {
+                        let catalog = fed.discover_capabilities(&identity).await;
+                        println!("{}", serde_json::to_string_pretty(&catalog)?);
+                    }
+                }
             }
             ".skill" => match split_first_arg(args) {
                 Some((skill_id, input_arg)) => {
@@ -680,8 +753,40 @@ pub async fn run_repl_command(
                     }
                     println!("{}", serde_json::to_string_pretty(&out)?);
                 }
+                Some(("revalidate", Some(q))) => {
+                    let (fed, identity, local_only) = {
+                        let cfg = config.read();
+                        let lo = cfg
+                            .session
+                            .as_ref()
+                            .map(|s| s.local_only())
+                            .unwrap_or(false);
+                        (
+                            cfg.federation_client()?,
+                            crate::federation::FederationIdentity::from_config(
+                                cfg.federation_profile.as_deref(),
+                                cfg.federation_namespace.as_deref(),
+                            ),
+                            lo,
+                        )
+                    };
+                    let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+                    let res = kc
+                        .revalidate_knowledge(
+                            &crate::knowledge::RevalidationRequest {
+                                query: q.to_string(),
+                                expected_checksum: None,
+                                allow_research: true,
+                                local_only,
+                                scope: crate::federation::MemoryScope::Collective,
+                            },
+                            &identity,
+                        )
+                        .await;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
                 _ => println!(
-                    "Usage: .knowledge query <text> | .knowledge curation | .knowledge cleanup"
+                    "Usage: .knowledge query <text> | .knowledge revalidate <text> | .knowledge curation | .knowledge cleanup"
                 ),
             },
             ".agent" => match split_first_arg(args) {

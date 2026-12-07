@@ -88,6 +88,38 @@ pub struct CurationDecision {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevalidationRequest {
+    pub query: String,
+    #[serde(default)]
+    pub expected_checksum: Option<String>,
+    #[serde(default)]
+    pub allow_research: bool,
+    #[serde(default)]
+    pub local_only: bool,
+    #[serde(default)]
+    pub scope: MemoryScope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevalidationResult {
+    pub stage: String,
+    pub query: String,
+    pub status: String,
+    pub recommended_verdict: CurationVerdict,
+    pub authority: String,
+    pub existing_count: usize,
+    pub research_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_checksum: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_checksum: Option<String>,
+    pub checksum_matched: Option<bool>,
+    pub reasons: Vec<String>,
+    pub duration_ms: u64,
+    pub evaluated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CleanupCandidateInput {
     pub id: String,
     pub title: String,
@@ -450,8 +482,9 @@ impl KnowledgeLifecycleClient {
                 {
                     Ok(resp) if resp.status().is_success() => {
                         let body = resp.json::<Value>().await.unwrap_or(Value::Null);
-                        let verified_ref = body["vault_ref"]
+                        let verified_ref = body["vault_path"]
                             .as_str()
+                            .or_else(|| body["vault_ref"].as_str())
                             .or_else(|| body["artifact_ref"].as_str())
                             .or_else(|| body["vault_artifact_ref"].as_str())
                             .or_else(|| body["id"].as_str())
@@ -494,6 +527,101 @@ impl KnowledgeLifecycleClient {
             }
         }
         decision
+    }
+
+    /// GATE 6: Revalidation — checks an existing knowledge item against CT112/CT113
+    /// (and optionally CT114) to verify freshness, checksum integrity, and drift.
+    pub async fn revalidate_knowledge(
+        &self,
+        req: &RevalidationRequest,
+        identity: &FederationIdentity,
+    ) -> RevalidationResult {
+        let start = Instant::now();
+        let evaluated_at = chrono::Utc::now().to_rfc3339();
+        let query = req.query.trim();
+        if req.local_only || req.scope == MemoryScope::PrivateLocal {
+            return RevalidationResult {
+                stage: "REVALIDATE".into(),
+                query: query.to_string(),
+                status: "blocked_local_only".into(),
+                recommended_verdict: CurationVerdict::Watch,
+                authority: "local-only".into(),
+                existing_count: 0,
+                research_count: 0,
+                expected_checksum: req.expected_checksum.clone(),
+                observed_checksum: None,
+                checksum_matched: None,
+                reasons: vec!["LOCAL_ONLY_PRIVACY: revalidation skipped in local-only mode".into()],
+                duration_ms: start.elapsed().as_millis() as u64,
+                evaluated_at,
+            };
+        }
+
+        let retrieval = self
+            .retrieval_first_query(query, req.allow_research, false, identity, req.scope)
+            .await;
+
+        let observed_checksum = retrieval
+            .existing_hits
+            .first()
+            .map(|h| h.checksum_sha256.clone())
+            .or_else(|| retrieval.candidate_checksum.clone());
+
+        let checksum_matched = match (&req.expected_checksum, &observed_checksum) {
+            (Some(exp), Some(obs)) => Some(exp.trim() == obs.trim()),
+            _ => None,
+        };
+
+        let mut reasons = Vec::new();
+        let (status, recommended_verdict) = if retrieval.status == "offline" {
+            reasons.push("CT112 unreachable during revalidation".into());
+            ("offline", CurationVerdict::Watch)
+        } else if retrieval.status == "access_denied" {
+            reasons.push("CT112 denied access during revalidation".into());
+            ("access_denied", CurationVerdict::Watch)
+        } else if retrieval.existing_hits.is_empty() && retrieval.research_evidence.is_empty() {
+            reasons.push(
+                "No matching memory or research evidence found; candidate may be stale or revoked"
+                    .into(),
+            );
+            ("not_found", CurationVerdict::Kill)
+        } else if checksum_matched == Some(true) {
+            reasons.push(
+                "Observed checksum matches expected checksum; knowledge remains valid".into(),
+            );
+            ("valid_unchanged", CurationVerdict::Keep)
+        } else if checksum_matched == Some(false) {
+            reasons.push(
+                "Checksum drift detected against CT112/CT113; hold in WATCH for curation review"
+                    .into(),
+            );
+            ("drift_detected", CurationVerdict::Watch)
+        } else if !retrieval.existing_hits.is_empty() {
+            reasons.push("Verified in CT112/CT113 authorized memory".into());
+            ("verified", CurationVerdict::Keep)
+        } else {
+            reasons.push(
+                "Only fresh CT114 research evidence found; requires curation before promotion"
+                    .into(),
+            );
+            ("research_only", CurationVerdict::Watch)
+        };
+
+        RevalidationResult {
+            stage: "REVALIDATE".into(),
+            query: query.to_string(),
+            status: status.into(),
+            recommended_verdict,
+            authority: retrieval.authority,
+            existing_count: retrieval.existing_hits.len(),
+            research_count: retrieval.research_evidence.len(),
+            expected_checksum: req.expected_checksum.clone(),
+            observed_checksum,
+            checksum_matched,
+            reasons,
+            duration_ms: start.elapsed().as_millis() as u64,
+            evaluated_at,
+        }
     }
 }
 
@@ -832,14 +960,14 @@ mod tests {
         assert!(non_2xx.notes.iter().any(|n| n.contains("502")));
         let _ = err_server.join();
 
-        // 3. Verified 2xx response with vault_ref -> populates vault_artifact_ref and promotes.
+        // 3. Verified 2xx response with CT112 vault_path -> populates vault_artifact_ref and promotes.
         let ok_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let ok_addr = ok_listener.local_addr().unwrap();
         let ok_server = std::thread::spawn(move || {
             if let Ok((mut stream, _)) = ok_listener.accept() {
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf);
-                let body = r#"{"vault_ref":"ct112:vault:verified-42"}"#;
+                let body = r#"{"status":"ok","vault_path":"/srv/storage/AFCERTUS/vault/Knowledge/LiaOS/Skills/verified-42.md"}"#;
                 let len = body.len();
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
@@ -856,9 +984,71 @@ mod tests {
         assert_eq!(promoted.stage, "STORE");
         assert_eq!(
             promoted.vault_artifact_ref.as_deref(),
-            Some("ct112:vault:verified-42")
+            Some("/srv/storage/AFCERTUS/vault/Knowledge/LiaOS/Skills/verified-42.md")
         );
         assert!(promoted.notes.is_empty());
         let _ = ok_server.join();
+    }
+
+    #[tokio::test]
+    async fn test_revalidate_knowledge_unchanged_and_drift() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    let body =
+                        r#"{"items":[{"subject":"CT112","fact":"CT112 canonical gateway"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let client = KnowledgeLifecycleClient::new(&format!("http://{addr}"), 2000);
+        let identity = FederationIdentity::from_config(None, None);
+        let expected = sha256_hex("CT112 canonical gateway");
+
+        let ok = client
+            .revalidate_knowledge(
+                &RevalidationRequest {
+                    query: "CT112".into(),
+                    expected_checksum: Some(expected),
+                    allow_research: false,
+                    local_only: false,
+                    scope: MemoryScope::Collective,
+                },
+                &identity,
+            )
+            .await;
+        assert_eq!(ok.status, "valid_unchanged");
+        assert_eq!(ok.recommended_verdict, CurationVerdict::Keep);
+        assert_eq!(ok.checksum_matched, Some(true));
+
+        let drift = client
+            .revalidate_knowledge(
+                &RevalidationRequest {
+                    query: "CT112".into(),
+                    expected_checksum: Some("0000deadbeef".into()),
+                    allow_research: false,
+                    local_only: false,
+                    scope: MemoryScope::Collective,
+                },
+                &identity,
+            )
+            .await;
+        assert_eq!(drift.status, "drift_detected");
+        assert_eq!(drift.recommended_verdict, CurationVerdict::Watch);
+        assert_eq!(drift.checksum_matched, Some(false));
+        let _ = server.join();
     }
 }

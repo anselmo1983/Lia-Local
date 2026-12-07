@@ -60,9 +60,30 @@ pub struct Cli {
     /// Execute an authorized federated skill via CT112
     #[clap(long, value_name = "SKILL")]
     pub run_skill: Option<String>,
+    /// Discover MCP Hub tools dynamically (CT220 MCP Hub / CT112 fallback)
+    #[clap(long)]
+    pub mcp_tools: bool,
+    /// Execute a governed MCP tool call (CT220 MCP Hub / CT112 fallback)
+    #[clap(long, value_name = "TOOL")]
+    pub mcp_call: Option<String>,
+    /// Explicit approval flag for sensitive/mutating skills or MCP tools
+    #[clap(long)]
+    pub approved_sensitive: bool,
+    /// Submit an async canonical job to CT201 Hermes (/v1/runs)
+    #[clap(long, value_name = "PROMPT")]
+    pub hermes_submit: Option<String>,
+    /// Query status/progress of a CT201 Hermes canonical job (/v1/runs/{id})
+    #[clap(long, value_name = "RUN_ID")]
+    pub hermes_status: Option<String>,
+    /// Cancel a running CT201 Hermes canonical job (/v1/runs/{id}/stop)
+    #[clap(long, value_name = "RUN_ID")]
+    pub hermes_cancel: Option<String>,
     /// Run Retrieval-First federated knowledge query (CT112 -> CT113, fallback CT114)
     #[clap(long, value_name = "QUERY")]
     pub knowledge_query: Option<String>,
+    /// Revalidate a knowledge item against CT112/CT113/CT114
+    #[clap(long, value_name = "QUERY")]
+    pub knowledge_revalidate: Option<String>,
     /// Inspect CT112 SystemOne curation review queue
     #[clap(long)]
     pub knowledge_curation: bool,

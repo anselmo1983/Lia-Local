@@ -14,7 +14,9 @@ use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 pub const DEFAULT_SYSTEMONE_URL: &str = "http://192.168.18.112:8112";
+pub const DEFAULT_HERMES_URL: &str = "http://192.168.18.201:8642";
 pub const DEFAULT_FEDERATION_TIMEOUT_MS: u64 = 6000;
+pub const MAX_HERMES_ARTIFACT_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_CONTEXT_WINDOW: usize = 8192;
 pub const MAX_SPOOL_ITEMS: usize = 200;
 pub const MAX_SPOOL_BYTES: usize = 512 * 1024;
@@ -385,12 +387,123 @@ pub struct MemorizeRequest<'a> {
     pub identity: &'a FederationIdentity,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RevokeOutcome {
     Revoked,
     Spooled,
     Denied,
     UnsupportedByAuthority,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevokeReport {
+    pub audit_id: String,
+    pub idempotency_key: String,
+    pub outcome: RevokeOutcome,
+    pub authority: String,
+    pub reconciled_authorities: Vec<String>,
+    pub local_tombstone_recorded: bool,
+    pub spool_purged: usize,
+    pub scope: MemoryScope,
+    pub timestamp: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevokedTombstone {
+    pub audit_id: String,
+    pub idempotency_key: String,
+    pub reason: String,
+    pub scope: MemoryScope,
+    pub actor_id: String,
+    pub node_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    pub authority_status: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpToolInfo {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: Value,
+    #[serde(default)]
+    pub read_only_hint: Option<bool>,
+    pub safe: bool,
+    pub authority: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpCatalog {
+    pub online: bool,
+    pub authority: String,
+    pub transport: String,
+    pub tools: Vec<McpToolInfo>,
+    pub fetched_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub struct McpCallRequest<'a> {
+    pub tool_name: &'a str,
+    pub arguments: Value,
+    pub approved_sensitive: bool,
+    pub local_only: bool,
+    pub identity: &'a FederationIdentity,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HermesJobSubmitRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub metadata: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HermesJobStatus {
+    pub authority: String,
+    pub run_id: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
+    pub duration_ms: u64,
+    pub timestamp: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HermesArtifactResult {
+    pub authority: String,
+    pub artifact_id: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    pub size_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checksum_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_preview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub duration_ms: u64,
+    pub timestamp: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -851,39 +964,166 @@ impl FederationClient {
         }
     }
 
-    pub async fn revoke_fact(
+    pub async fn revoke_fact_with_reconciliation(
         &self,
         spool_path: &Path,
         idempotency_key: &str,
         reason: &str,
         scope: MemoryScope,
         identity: &FederationIdentity,
-    ) -> RevokeOutcome {
+    ) -> RevokeReport {
+        let audit_id = uuid::Uuid::new_v4().to_string();
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let authority = format!("CT112 ({}/agent/memory/revoke)", self.base_url);
         let key = idempotency_key.trim();
         if key.is_empty() {
-            return RevokeOutcome::Denied;
+            return RevokeReport {
+                audit_id,
+                idempotency_key: String::new(),
+                outcome: RevokeOutcome::Denied,
+                authority,
+                reconciled_authorities: vec![],
+                local_tombstone_recorded: false,
+                spool_purged: 0,
+                scope,
+                timestamp,
+                detail: Some("Empty idempotency_key".into()),
+            };
         }
+        let sanitized_reason = redact_secrets(reason.trim());
         let item = PendingIngestItem {
             idempotency_key: key.to_string(),
             action: "revoke".to_string(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: timestamp.clone(),
             session: "revocation".to_string(),
             source: format!("{}:{}", identity.node_id, identity.actor_id),
             kind: "revocation".to_string(),
             scope,
             profile_id: identity.profile_id.clone(),
             namespace: identity.namespace.clone(),
-            text: redact_secrets(reason.trim()),
+            text: sanitized_reason.clone(),
             attempts: 0,
             next_retry_at: 0,
         };
+        let spool_purged = purge_spool_upsert_key(spool_path, key);
         match self.send_revoke_item(&item, identity).await {
-            Ok(()) => RevokeOutcome::Revoked,
-            Err(RevokeSendError::Denied) => RevokeOutcome::Denied,
-            Err(RevokeSendError::Unsupported) => RevokeOutcome::UnsupportedByAuthority,
+            Ok(body) => {
+                let reconciled = body["reconciled_authorities"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| {
+                        vec![
+                            "CT112".into(),
+                            "CT113/Qdrant".into(),
+                            "CT113/Graphiti".into(),
+                        ]
+                    });
+                let tombstone_ok = record_revocation_tombstone(
+                    spool_path,
+                    RevokedTombstone {
+                        audit_id: audit_id.clone(),
+                        idempotency_key: key.to_string(),
+                        reason: sanitized_reason,
+                        scope,
+                        actor_id: identity.actor_id.clone(),
+                        node_id: identity.node_id.clone(),
+                        profile_id: identity.profile_id.clone(),
+                        authority_status: "revoked".into(),
+                        timestamp: timestamp.clone(),
+                    },
+                )
+                .is_ok();
+                RevokeReport {
+                    audit_id,
+                    idempotency_key: key.to_string(),
+                    outcome: RevokeOutcome::Revoked,
+                    authority,
+                    reconciled_authorities: reconciled,
+                    local_tombstone_recorded: tombstone_ok,
+                    spool_purged,
+                    scope,
+                    timestamp,
+                    detail: None,
+                }
+            }
+            Err(RevokeSendError::Denied) => RevokeReport {
+                audit_id,
+                idempotency_key: key.to_string(),
+                outcome: RevokeOutcome::Denied,
+                authority,
+                reconciled_authorities: vec![],
+                local_tombstone_recorded: false,
+                spool_purged,
+                scope,
+                timestamp,
+                detail: Some("CT112 denied revocation request (HTTP 401/403)".into()),
+            },
+            Err(RevokeSendError::Unsupported) => {
+                let tombstone_ok = record_revocation_tombstone(
+                    spool_path,
+                    RevokedTombstone {
+                        audit_id: audit_id.clone(),
+                        idempotency_key: key.to_string(),
+                        reason: sanitized_reason,
+                        scope,
+                        actor_id: identity.actor_id.clone(),
+                        node_id: identity.node_id.clone(),
+                        profile_id: identity.profile_id.clone(),
+                        authority_status: "unsupported_by_authority".into(),
+                        timestamp: timestamp.clone(),
+                    },
+                )
+                .is_ok();
+                RevokeReport {
+                    audit_id,
+                    idempotency_key: key.to_string(),
+                    outcome: RevokeOutcome::UnsupportedByAuthority,
+                    authority,
+                    reconciled_authorities: vec![],
+                    local_tombstone_recorded: tombstone_ok,
+                    spool_purged,
+                    scope,
+                    timestamp,
+                    detail: Some(
+                        "CT112 does not yet expose POST /agent/memory/revoke; local tombstone recorded and pending spool purged fail-safely"
+                            .into(),
+                    ),
+                }
+            }
             Err(RevokeSendError::Transient) => {
                 let _ = append_spool_item(spool_path, item);
-                RevokeOutcome::Spooled
+                let tombstone_ok = record_revocation_tombstone(
+                    spool_path,
+                    RevokedTombstone {
+                        audit_id: audit_id.clone(),
+                        idempotency_key: key.to_string(),
+                        reason: sanitized_reason,
+                        scope,
+                        actor_id: identity.actor_id.clone(),
+                        node_id: identity.node_id.clone(),
+                        profile_id: identity.profile_id.clone(),
+                        authority_status: "spooled".into(),
+                        timestamp: timestamp.clone(),
+                    },
+                )
+                .is_ok();
+                RevokeReport {
+                    audit_id,
+                    idempotency_key: key.to_string(),
+                    outcome: RevokeOutcome::Spooled,
+                    authority,
+                    reconciled_authorities: vec![],
+                    local_tombstone_recorded: tombstone_ok,
+                    spool_purged,
+                    scope,
+                    timestamp,
+                    detail: Some("CT112 unreachable; revocation spooled for retry".into()),
+                }
             }
         }
     }
@@ -968,7 +1208,7 @@ impl FederationClient {
         &self,
         item: &PendingIngestItem,
         identity: &FederationIdentity,
-    ) -> std::result::Result<(), RevokeSendError> {
+    ) -> std::result::Result<Value, RevokeSendError> {
         let url = format!("{}/agent/memory/revoke", self.base_url);
         let mut payload = json!({
             "idempotency_key": item.idempotency_key,
@@ -992,7 +1232,10 @@ impl FederationClient {
             item.scope,
         );
         match req.send().await {
-            Ok(resp) if resp.status().is_success() => Ok(()),
+            Ok(resp) if resp.status().is_success() => {
+                let body = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+                Ok(body)
+            }
             Ok(resp)
                 if resp.status() == reqwest::StatusCode::FORBIDDEN
                     || resp.status() == reqwest::StatusCode::UNAUTHORIZED =>
@@ -1047,7 +1290,7 @@ impl FederationClient {
             }
             let outcome_ok = if item.action == "revoke" {
                 match self.send_revoke_item(&item, &item_identity).await {
-                    Ok(()) => true,
+                    Ok(_) => true,
                     Err(RevokeSendError::Denied | RevokeSendError::Unsupported) => {
                         changed = true;
                         continue;
@@ -1543,6 +1786,1052 @@ fn save_spool_items_atomic(spool_path: &Path, items: &[PendingIngestItem]) -> Re
     Ok(())
 }
 
+pub fn default_tombstone_path(spool_path: &Path) -> PathBuf {
+    let parent = spool_path.parent().unwrap_or_else(|| Path::new("."));
+    parent.join("revoked_facts.jsonl")
+}
+
+pub fn record_revocation_tombstone(spool_path: &Path, tombstone: RevokedTombstone) -> Result<()> {
+    let path = default_tombstone_path(spool_path);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let line = serde_json::to_string(&tombstone)?;
+    writeln!(file, "{line}")?;
+    file.sync_all()?;
+    Ok(())
+}
+
+pub fn purge_spool_upsert_key(spool_path: &Path, idempotency_key: &str) -> usize {
+    let _lock = match SpoolLock::acquire(spool_path) {
+        Ok(l) => l,
+        Err(_) => return 0,
+    };
+    let items = load_spool_items(spool_path);
+    if items.is_empty() {
+        return 0;
+    }
+    let before = items.len();
+    let kept: Vec<PendingIngestItem> = items
+        .into_iter()
+        .filter(|i| !(i.action != "revoke" && i.idempotency_key == idempotency_key))
+        .collect();
+    let purged = before.saturating_sub(kept.len());
+    if purged > 0 {
+        if kept.is_empty() {
+            let _ = fs::remove_file(spool_path);
+        } else {
+            let _ = save_spool_items_atomic(spool_path, &kept);
+        }
+    }
+    purged
+}
+
+/// CT220 MCP Hub governed client (preserves CT220 as MCP authority; zero broker duplication).
+/// Supports:
+///   1. Stdio JSON-RPC 2.0 via `LIA_MCP_HUB_CMD` (e.g. SSH forced-command to CT220 `/opt/lia-runtime/bin/lia-mcp-hub`)
+///   2. Streamable HTTP JSON-RPC 2.0 via `LIA_MCP_HUB_URL` + optional `LIA_MCP_HUB_TOKEN`
+///   3. Read-only/governed fallback discovery via CT112 `/skills/tools` & `/skills/run`
+#[derive(Debug, Clone)]
+pub struct McpHubClient {
+    stdio_cmd: Option<String>,
+    http_url: Option<String>,
+    http_token: Option<String>,
+    ct112_fallback_url: String,
+    timeout: Duration,
+    http: Client,
+}
+
+impl McpHubClient {
+    pub fn from_env(ct112_base_url: &str, timeout_ms: Option<u64>) -> Self {
+        let stdio_cmd = std::env::var("LIA_MCP_HUB_CMD")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let http_url = std::env::var("LIA_MCP_HUB_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let http_token = std::env::var("LIA_MCP_HUB_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Self::new(stdio_cmd, http_url, http_token, ct112_base_url, timeout_ms)
+    }
+
+    pub fn new(
+        stdio_cmd: Option<String>,
+        http_url: Option<String>,
+        http_token: Option<String>,
+        ct112_fallback_url: &str,
+        timeout_ms: Option<u64>,
+    ) -> Self {
+        let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_FEDERATION_TIMEOUT_MS));
+        let http = Client::builder()
+            .timeout(timeout)
+            .no_proxy()
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            stdio_cmd,
+            http_url,
+            http_token,
+            ct112_fallback_url: ct112_fallback_url.trim_end_matches('/').to_string(),
+            timeout,
+            http,
+        }
+    }
+
+    pub async fn discover_tools(&self, identity: &FederationIdentity) -> McpCatalog {
+        let fetched_at = chrono::Utc::now().to_rfc3339();
+        if let Some(ref cmd) = self.stdio_cmd {
+            match self.stdio_rpc(cmd, "tools/list", json!({})).await {
+                Ok(result) => {
+                    let tools = parse_mcp_tools(&result, "CT220 (stdio)");
+                    return McpCatalog {
+                        online: true,
+                        authority: "CT220 MCP Hub (stdio)".into(),
+                        transport: "stdio-jsonrpc-2.0".into(),
+                        tools,
+                        fetched_at,
+                        error: None,
+                    };
+                }
+                Err(err) => {
+                    return McpCatalog {
+                        online: false,
+                        authority: "CT220 MCP Hub (stdio)".into(),
+                        transport: "stdio-jsonrpc-2.0".into(),
+                        tools: vec![],
+                        fetched_at,
+                        error: Some(err.to_string()),
+                    };
+                }
+            }
+        }
+        if let Some(ref url) = self.http_url {
+            match self.http_rpc(url, "tools/list", json!({}), identity).await {
+                Ok(result) => {
+                    let tools = parse_mcp_tools(&result, "CT220 (http)");
+                    return McpCatalog {
+                        online: true,
+                        authority: format!("CT220 MCP Hub ({url})"),
+                        transport: "http-jsonrpc-2.0".into(),
+                        tools,
+                        fetched_at,
+                        error: None,
+                    };
+                }
+                Err(err) => {
+                    return McpCatalog {
+                        online: false,
+                        authority: format!("CT220 MCP Hub ({url})"),
+                        transport: "http-jsonrpc-2.0".into(),
+                        tools: vec![],
+                        fetched_at,
+                        error: Some(err.to_string()),
+                    };
+                }
+            }
+        }
+        // Fallback: discover CT112 governed tools clearly labeled as CT112 fallback.
+        let url = format!("{}/skills/tools", self.ct112_fallback_url);
+        let mut req = self
+            .http
+            .get(&url)
+            .header("X-LIA-Node-Id", &identity.node_id)
+            .header("X-LIA-Actor-Id", &identity.actor_id);
+        if let Some(ref p) = identity.profile_id {
+            req = req.header("X-LIA-Profile-Id", p);
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let mut tools = Vec::new();
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(map) = val.as_object() {
+                        for (name, meta) in map {
+                            let desc = meta["description"].as_str().unwrap_or("").to_string();
+                            let safe = is_mcp_tool_safe(name, Some(true));
+                            tools.push(McpToolInfo {
+                                name: name.clone(),
+                                description: desc,
+                                input_schema: json!({"type": "object", "properties": {}}),
+                                read_only_hint: Some(true),
+                                safe,
+                                authority: "CT112:/skills/tools".into(),
+                            });
+                        }
+                        tools.sort_by(|a, b| a.name.cmp(&b.name));
+                    }
+                }
+                McpCatalog {
+                    online: true,
+                    authority: format!("CT112 Tools Fallback ({})", self.ct112_fallback_url),
+                    transport: "ct112-http-fallback".into(),
+                    tools,
+                    fetched_at,
+                    error: None,
+                }
+            }
+            Ok(resp) => McpCatalog {
+                online: false,
+                authority: format!("CT112 Tools Fallback ({})", self.ct112_fallback_url),
+                transport: "ct112-http-fallback".into(),
+                tools: vec![],
+                fetched_at,
+                error: Some(format!("HTTP {}", resp.status())),
+            },
+            Err(err) => McpCatalog {
+                online: false,
+                authority: format!("CT112 Tools Fallback ({})", self.ct112_fallback_url),
+                transport: "ct112-http-fallback".into(),
+                tools: vec![],
+                fetched_at,
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    pub async fn call_tool(&self, req: McpCallRequest<'_>) -> CapabilityExecutionRecord {
+        let start = std::time::Instant::now();
+        let exec_id = uuid::Uuid::new_v4().to_string();
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let tool_name = req.tool_name.trim();
+        let service = if self.stdio_cmd.is_some() || self.http_url.is_some() {
+            "CT220"
+        } else {
+            "CT112"
+        };
+
+        if req.local_only {
+            return CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "mcp_tool".into(),
+                target: tool_name.to_string(),
+                service: service.into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "blocked_local_only".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({
+                    "error": "LOCAL_ONLY_BLOCKED",
+                    "message": "MCP tool calling is blocked in local-only mode",
+                }),
+            };
+        }
+
+        if tool_name.is_empty()
+            || tool_name.len() > 128
+            || !tool_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == ':')
+        {
+            return CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "mcp_tool".into(),
+                target: tool_name.to_string(),
+                service: service.into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "error".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({ "error": "INVALID_TOOL_NAME" }),
+            };
+        }
+
+        let catalog = self.discover_tools(req.identity).await;
+        if !catalog.online {
+            return CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "mcp_tool".into(),
+                target: tool_name.to_string(),
+                service: service.into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "offline".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({
+                    "error": "MCP_HUB_OFFLINE",
+                    "authority": catalog.authority,
+                    "detail": catalog.error,
+                }),
+            };
+        }
+
+        // Fail-closed sensitivity gate: unlisted or non-safe MCP tool requires explicit approval.
+        let listed = catalog.tools.iter().find(|t| t.name == tool_name);
+        let safe = listed.map(|t| t.safe).unwrap_or(false);
+        if !safe && !req.approved_sensitive {
+            let reason = if listed.is_some() {
+                "MCP tool is not read-only/safe; explicit user approval is required"
+            } else {
+                "MCP tool is not listed in the discovered catalog; explicit user approval is required (fail-closed)"
+            };
+            return CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "mcp_tool".into(),
+                target: tool_name.to_string(),
+                service: service.into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "approval_required".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({
+                    "error": "APPROVAL_REQUIRED",
+                    "message": reason,
+                    "authority": catalog.authority,
+                }),
+            };
+        }
+
+        let args = if req.arguments.is_object() {
+            req.arguments
+        } else {
+            json!({})
+        };
+
+        let call_res = if let Some(ref cmd) = self.stdio_cmd {
+            self.stdio_rpc(
+                cmd,
+                "tools/call",
+                json!({ "name": tool_name, "arguments": args }),
+            )
+            .await
+        } else if let Some(ref url) = self.http_url {
+            self.http_rpc(
+                url,
+                "tools/call",
+                json!({ "name": tool_name, "arguments": args }),
+                req.identity,
+            )
+            .await
+        } else {
+            let run_url = format!("{}/skills/run", self.ct112_fallback_url);
+            let mut http_req = self
+                .http
+                .post(&run_url)
+                .header("X-LIA-Node-Id", &req.identity.node_id)
+                .header("X-LIA-Actor-Id", &req.identity.actor_id)
+                .json(&json!({ "tool": tool_name, "args": args }));
+            if let Some(ref p) = req.identity.profile_id {
+                http_req = http_req.header("X-LIA-Profile-Id", p);
+            }
+            match http_req.send().await {
+                Ok(resp) if resp.status().is_success() => resp
+                    .json::<Value>()
+                    .await
+                    .context("Invalid JSON from CT112 /skills/run"),
+                Ok(resp) => Err(anyhow::anyhow!(
+                    "CT112 /skills/run returned HTTP {}",
+                    resp.status()
+                )),
+                Err(e) => Err(e.into()),
+            }
+        };
+
+        match call_res {
+            Ok(val) => CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "mcp_tool".into(),
+                target: tool_name.to_string(),
+                service: service.into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "completed".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: val,
+            },
+            Err(err) => CapabilityExecutionRecord {
+                id: exec_id,
+                timestamp,
+                kind: "mcp_tool".into(),
+                target: tool_name.to_string(),
+                service: service.into(),
+                profile_id: req.identity.profile_id.clone(),
+                status: "error".into(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                result: json!({ "error": err.to_string() }),
+            },
+        }
+    }
+
+    async fn http_rpc(
+        &self,
+        url: &str,
+        method: &str,
+        params: Value,
+        identity: &FederationIdentity,
+    ) -> Result<Value> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        });
+        let mut req = self
+            .http
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("X-LIA-Node-Id", &identity.node_id)
+            .header("X-LIA-Actor-Id", &identity.actor_id)
+            .json(&payload);
+        if let Some(ref tok) = self.http_token {
+            req = req.header("Authorization", format!("Bearer {tok}"));
+        }
+        if let Some(ref p) = identity.profile_id {
+            req = req.header("X-LIA-Profile-Id", p);
+        }
+        let resp = req.send().await?.error_for_status()?;
+        let body: Value = resp.json().await?;
+        if let Some(err) = body.get("error").filter(|v| !v.is_null()) {
+            anyhow::bail!("MCP JSON-RPC error: {err}");
+        }
+        Ok(body.get("result").cloned().unwrap_or(body))
+    }
+
+    async fn stdio_rpc(&self, cmd_line: &str, method: &str, params: Value) -> Result<Value> {
+        let parts = shell_words::split(cmd_line).context("Invalid LIA_MCP_HUB_CMD")?;
+        if parts.is_empty() {
+            anyhow::bail!("Empty LIA_MCP_HUB_CMD");
+        }
+        let method_owned = method.to_string();
+        let timeout = self.timeout;
+        let handle = tokio::task::spawn_blocking(move || -> Result<Value> {
+            use std::io::{BufRead, BufReader};
+            let mut child = std::process::Command::new(&parts[0])
+                .args(&parts[1..])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .with_context(|| format!("Failed to spawn MCP Hub command '{}'", parts[0]))?;
+
+            let mut stdin = child.stdin.take().context("MCP child stdin unavailable")?;
+            let stdout = child
+                .stdout
+                .take()
+                .context("MCP child stdout unavailable")?;
+            let mut reader = BufReader::new(stdout);
+
+            let init_msg = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": { "name": "lia-local-ai", "version": env!("CARGO_PKG_VERSION") }
+                }
+            });
+            writeln!(stdin, "{}", serde_json::to_string(&init_msg)?)?;
+            stdin.flush()?;
+
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line)?;
+                if n == 0 {
+                    break;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                    if val.get("id") == Some(&json!(1)) {
+                        break;
+                    }
+                }
+            }
+
+            let notif = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+            writeln!(stdin, "{}", serde_json::to_string(&notif)?)?;
+            let call_msg = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": method_owned,
+                "params": params,
+            });
+            writeln!(stdin, "{}", serde_json::to_string(&call_msg)?)?;
+            stdin.flush()?;
+
+            let mut result: Result<Value> = Err(anyhow::anyhow!(
+                "MCP stdio server closed before responding to '{method_owned}'"
+            ));
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line)?;
+                if n == 0 {
+                    break;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                    if val.get("id") == Some(&json!(2)) {
+                        if let Some(err) = val.get("error").filter(|v| !v.is_null()) {
+                            result = Err(anyhow::anyhow!("MCP JSON-RPC error: {err}"));
+                        } else {
+                            result = Ok(val.get("result").cloned().unwrap_or(val));
+                        }
+                        break;
+                    }
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            result
+        });
+
+        match tokio::time::timeout(timeout, handle).await {
+            Ok(Ok(inner)) => inner,
+            Ok(Err(join_err)) => anyhow::bail!("MCP stdio worker failed: {join_err}"),
+            Err(_) => anyhow::bail!("MCP stdio request '{method}' timed out"),
+        }
+    }
+}
+
+fn parse_mcp_tools(result: &Value, authority: &str) -> Vec<McpToolInfo> {
+    let mut tools = Vec::new();
+    if let Some(arr) = result["tools"].as_array() {
+        for item in arr {
+            let Some(name) = item["name"].as_str() else {
+                continue;
+            };
+            let description = item["description"].as_str().unwrap_or("").to_string();
+            let input_schema = item
+                .get("inputSchema")
+                .or_else(|| item.get("input_schema"))
+                .cloned()
+                .unwrap_or_else(|| json!({"type": "object"}));
+            let read_only_hint = item["annotations"]["readOnlyHint"]
+                .as_bool()
+                .or_else(|| item["readOnlyHint"].as_bool());
+            let safe = is_mcp_tool_safe(name, read_only_hint);
+            tools.push(McpToolInfo {
+                name: name.to_string(),
+                description,
+                input_schema,
+                read_only_hint,
+                safe,
+                authority: authority.to_string(),
+            });
+        }
+    }
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    tools
+}
+
+pub fn is_mcp_tool_safe(name: &str, read_only_hint: Option<bool>) -> bool {
+    if let Some(ro) = read_only_hint {
+        return ro;
+    }
+    let lower = name.to_ascii_lowercase();
+    let mutating_markers = [
+        "write", "delete", "remove", "apply", "exec", "shell", "approve", "reject", "stop", "kill",
+        "restart", "reboot", "modify", "update", "create", "submit", "publish",
+    ];
+    if mutating_markers.iter().any(|m| lower.contains(m)) {
+        return false;
+    }
+    lower.ends_with("_get")
+        || lower.ends_with("_list")
+        || lower.ends_with("_read")
+        || lower.ends_with("_status")
+        || lower.ends_with("_health")
+        || lower.ends_with("_readonly")
+        || lower.starts_with("read_")
+        || lower.starts_with("get_")
+        || lower.starts_with("list_")
+        || lower == "system_status"
+        || lower == "lia_core_health"
+        || lower == "llm_stack_health"
+}
+
+/// CT201 Hermes canonical async job client (`/v1/runs` + `/v1/artifacts`).
+/// Thin governed client — NEVER duplicates a job broker inside LIA Local.
+#[derive(Debug, Clone)]
+pub struct HermesRunsClient {
+    base_url: String,
+    api_key: Option<String>,
+    http: Client,
+}
+
+impl HermesRunsClient {
+    pub fn from_env(timeout_ms: Option<u64>) -> Self {
+        let base_url = std::env::var("LIA_HERMES_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_HERMES_URL.to_string());
+        let api_key = std::env::var("LIA_HERMES_API_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Self::new(&base_url, api_key, timeout_ms)
+    }
+
+    pub fn new(base_url: &str, api_key: Option<String>, timeout_ms: Option<u64>) -> Self {
+        let timeout = Duration::from_millis(timeout_ms.unwrap_or(10_000));
+        let http = Client::builder()
+            .timeout(timeout)
+            .no_proxy()
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            api_key,
+            http,
+        }
+    }
+
+    fn endpoint(&self, profile: Option<&str>, suffix: &str) -> String {
+        match profile.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p)
+                if p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+            {
+                format!("{}/p/{p}{suffix}", self.base_url)
+            }
+            _ => format!("{}{suffix}", self.base_url),
+        }
+    }
+
+    fn apply_headers(
+        &self,
+        mut req: reqwest::RequestBuilder,
+        identity: &FederationIdentity,
+    ) -> reqwest::RequestBuilder {
+        req = req
+            .header("X-LIA-Node-Id", &identity.node_id)
+            .header("X-LIA-Actor-Id", &identity.actor_id);
+        if let Some(ref p) = identity.profile_id {
+            req = req.header("X-LIA-Profile-Id", p);
+        }
+        if let Some(ref key) = self.api_key {
+            req = req.header("Authorization", format!("Bearer {key}"));
+        }
+        req
+    }
+
+    pub async fn submit_job(
+        &self,
+        req: &HermesJobSubmitRequest,
+        identity: &FederationIdentity,
+        local_only: bool,
+    ) -> HermesJobStatus {
+        let start = std::time::Instant::now();
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let authority = format!("CT201 Hermes ({})", self.base_url);
+        if local_only {
+            return HermesJobStatus {
+                authority,
+                run_id: String::new(),
+                status: "blocked_local_only".into(),
+                profile: req.profile.clone(),
+                output: None,
+                error: Some(
+                    "LOCAL_ONLY_BLOCKED: Hermes job submission blocked in local-only mode".into(),
+                ),
+                usage: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+                raw: None,
+            };
+        }
+        let prompt = redact_secrets(req.prompt.trim());
+        if prompt.is_empty() {
+            return HermesJobStatus {
+                authority,
+                run_id: String::new(),
+                status: "error".into(),
+                profile: req.profile.clone(),
+                output: None,
+                error: Some("Empty prompt".into()),
+                usage: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+                raw: None,
+            };
+        }
+        let url = self.endpoint(req.profile.as_deref(), "/v1/runs");
+        let idem_key = req
+            .idempotency_key
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let mut body = json!({
+            "input": prompt,
+            "prompt": prompt,
+            "metadata": {
+                "node_id": identity.node_id,
+                "actor_id": identity.actor_id,
+                "profile_id": identity.profile_id,
+                "extra": req.metadata,
+            }
+        });
+        if let Some(ref m) = req.model {
+            body["model"] = json!(m);
+        }
+        let http_req = self
+            .apply_headers(self.http.post(&url).json(&body), identity)
+            .header("Idempotency-Key", idem_key);
+        self.parse_job_response(
+            http_req.send().await,
+            authority,
+            req.profile.clone(),
+            "",
+            start,
+            timestamp,
+        )
+        .await
+    }
+
+    pub async fn get_job_status(
+        &self,
+        run_id: &str,
+        profile: Option<&str>,
+        identity: &FederationIdentity,
+        local_only: bool,
+    ) -> HermesJobStatus {
+        let start = std::time::Instant::now();
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let authority = format!("CT201 Hermes ({})", self.base_url);
+        let run_id = run_id.trim();
+        if local_only {
+            return HermesJobStatus {
+                authority,
+                run_id: run_id.to_string(),
+                status: "blocked_local_only".into(),
+                profile: profile.map(|s| s.to_string()),
+                output: None,
+                error: Some("LOCAL_ONLY_BLOCKED".into()),
+                usage: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+                raw: None,
+            };
+        }
+        if !is_safe_id(run_id) {
+            return HermesJobStatus {
+                authority,
+                run_id: run_id.to_string(),
+                status: "error".into(),
+                profile: profile.map(|s| s.to_string()),
+                output: None,
+                error: Some("INVALID_RUN_ID".into()),
+                usage: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+                raw: None,
+            };
+        }
+        let url = self.endpoint(profile, &format!("/v1/runs/{run_id}"));
+        let http_req = self.apply_headers(self.http.get(&url), identity);
+        self.parse_job_response(
+            http_req.send().await,
+            authority,
+            profile.map(|s| s.to_string()),
+            run_id,
+            start,
+            timestamp,
+        )
+        .await
+    }
+
+    pub async fn cancel_job(
+        &self,
+        run_id: &str,
+        profile: Option<&str>,
+        identity: &FederationIdentity,
+        local_only: bool,
+    ) -> HermesJobStatus {
+        let start = std::time::Instant::now();
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let authority = format!("CT201 Hermes ({})", self.base_url);
+        let run_id = run_id.trim();
+        if local_only {
+            return HermesJobStatus {
+                authority,
+                run_id: run_id.to_string(),
+                status: "blocked_local_only".into(),
+                profile: profile.map(|s| s.to_string()),
+                output: None,
+                error: Some("LOCAL_ONLY_BLOCKED".into()),
+                usage: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+                raw: None,
+            };
+        }
+        if !is_safe_id(run_id) {
+            return HermesJobStatus {
+                authority,
+                run_id: run_id.to_string(),
+                status: "error".into(),
+                profile: profile.map(|s| s.to_string()),
+                output: None,
+                error: Some("INVALID_RUN_ID".into()),
+                usage: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+                raw: None,
+            };
+        }
+        let url = self.endpoint(profile, &format!("/v1/runs/{run_id}/stop"));
+        let http_req = self.apply_headers(self.http.post(&url).json(&json!({})), identity);
+        self.parse_job_response(
+            http_req.send().await,
+            authority,
+            profile.map(|s| s.to_string()),
+            run_id,
+            start,
+            timestamp,
+        )
+        .await
+    }
+
+    pub async fn fetch_artifact(
+        &self,
+        artifact_id: &str,
+        profile: Option<&str>,
+        identity: &FederationIdentity,
+        local_only: bool,
+    ) -> HermesArtifactResult {
+        let start = std::time::Instant::now();
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let authority = format!("CT201 Hermes ({})", self.base_url);
+        let artifact_id = artifact_id.trim();
+        if local_only {
+            return HermesArtifactResult {
+                authority,
+                artifact_id: artifact_id.to_string(),
+                status: "blocked_local_only".into(),
+                content_type: None,
+                size_bytes: 0,
+                checksum_sha256: None,
+                text_preview: None,
+                error: Some("LOCAL_ONLY_BLOCKED".into()),
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+            };
+        }
+        if !is_safe_id(artifact_id) {
+            return HermesArtifactResult {
+                authority,
+                artifact_id: artifact_id.to_string(),
+                status: "error".into(),
+                content_type: None,
+                size_bytes: 0,
+                checksum_sha256: None,
+                text_preview: None,
+                error: Some("INVALID_ARTIFACT_ID".into()),
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+            };
+        }
+        let url = self.endpoint(profile, &format!("/v1/artifacts/download/{artifact_id}"));
+        let http_req = self.apply_headers(self.http.get(&url), identity);
+        match http_req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let content_type = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
+                match resp.bytes().await {
+                    Ok(bytes) if bytes.len() <= MAX_HERMES_ARTIFACT_BYTES => {
+                        let mut hasher = Sha256::new();
+                        hasher.update(&bytes);
+                        let digest = hasher.finalize();
+                        let mut hex = String::with_capacity(64);
+                        for b in digest {
+                            use std::fmt::Write as _;
+                            let _ = write!(&mut hex, "{b:02x}");
+                        }
+                        let preview = std::str::from_utf8(&bytes)
+                            .ok()
+                            .map(|s| s.chars().take(4096).collect::<String>());
+                        HermesArtifactResult {
+                            authority,
+                            artifact_id: artifact_id.to_string(),
+                            status: "ok".into(),
+                            content_type,
+                            size_bytes: bytes.len(),
+                            checksum_sha256: Some(hex),
+                            text_preview: preview,
+                            error: None,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                            timestamp,
+                        }
+                    }
+                    Ok(bytes) => HermesArtifactResult {
+                        authority,
+                        artifact_id: artifact_id.to_string(),
+                        status: "too_large".into(),
+                        content_type,
+                        size_bytes: bytes.len(),
+                        checksum_sha256: None,
+                        text_preview: None,
+                        error: Some(format!(
+                            "Artifact exceeds max size ({} > {} bytes)",
+                            bytes.len(),
+                            MAX_HERMES_ARTIFACT_BYTES
+                        )),
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        timestamp,
+                    },
+                    Err(err) => HermesArtifactResult {
+                        authority,
+                        artifact_id: artifact_id.to_string(),
+                        status: "error".into(),
+                        content_type,
+                        size_bytes: 0,
+                        checksum_sha256: None,
+                        text_preview: None,
+                        error: Some(err.to_string()),
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        timestamp,
+                    },
+                }
+            }
+            Ok(resp)
+                if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                    || resp.status() == reqwest::StatusCode::FORBIDDEN =>
+            {
+                HermesArtifactResult {
+                    authority,
+                    artifact_id: artifact_id.to_string(),
+                    status: "denied".into(),
+                    content_type: None,
+                    size_bytes: 0,
+                    checksum_sha256: None,
+                    text_preview: None,
+                    error: Some(format!("HTTP {}", resp.status())),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    timestamp,
+                }
+            }
+            Ok(resp) => HermesArtifactResult {
+                authority,
+                artifact_id: artifact_id.to_string(),
+                status: "error".into(),
+                content_type: None,
+                size_bytes: 0,
+                checksum_sha256: None,
+                text_preview: None,
+                error: Some(format!("HTTP {}", resp.status())),
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+            },
+            Err(err) => HermesArtifactResult {
+                authority,
+                artifact_id: artifact_id.to_string(),
+                status: "offline".into(),
+                content_type: None,
+                size_bytes: 0,
+                checksum_sha256: None,
+                text_preview: None,
+                error: Some(err.to_string()),
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+            },
+        }
+    }
+
+    async fn parse_job_response(
+        &self,
+        res: std::result::Result<reqwest::Response, reqwest::Error>,
+        authority: String,
+        profile: Option<String>,
+        fallback_run_id: &str,
+        start: std::time::Instant,
+        timestamp: String,
+    ) -> HermesJobStatus {
+        match res {
+            Ok(resp) => {
+                let code = resp.status();
+                let body = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+                let run_id = body["run_id"]
+                    .as_str()
+                    .or_else(|| body["id"].as_str())
+                    .unwrap_or(fallback_run_id)
+                    .to_string();
+                if code.is_success() {
+                    let status = body["status"]
+                        .as_str()
+                        .unwrap_or(if code == reqwest::StatusCode::ACCEPTED {
+                            "queued"
+                        } else {
+                            "running"
+                        })
+                        .to_string();
+                    let output = body.get("output").filter(|v| !v.is_null()).cloned();
+                    let error = body["error"]
+                        .as_str()
+                        .map(|s| s.to_string())
+                        .or_else(|| body["error"]["message"].as_str().map(|s| s.to_string()));
+                    let usage = body.get("usage").filter(|v| !v.is_null()).cloned();
+                    HermesJobStatus {
+                        authority,
+                        run_id,
+                        status,
+                        profile,
+                        output,
+                        error,
+                        usage,
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        timestamp,
+                        raw: Some(body),
+                    }
+                } else if code == reqwest::StatusCode::UNAUTHORIZED
+                    || code == reqwest::StatusCode::FORBIDDEN
+                {
+                    HermesJobStatus {
+                        authority,
+                        run_id,
+                        status: "denied".into(),
+                        profile,
+                        output: None,
+                        error: Some(format!("HTTP {}", code.as_u16())),
+                        usage: None,
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        timestamp,
+                        raw: Some(body),
+                    }
+                } else {
+                    HermesJobStatus {
+                        authority,
+                        run_id,
+                        status: "error".into(),
+                        profile,
+                        output: None,
+                        error: Some(format!("HTTP {}", code.as_u16())),
+                        usage: None,
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        timestamp,
+                        raw: Some(body),
+                    }
+                }
+            }
+            Err(err) => HermesJobStatus {
+                authority,
+                run_id: fallback_run_id.to_string(),
+                status: "offline".into(),
+                profile,
+                output: None,
+                error: Some(err.to_string()),
+                usage: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+                raw: None,
+            },
+        }
+    }
+}
+
+fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
 fn extract_readable_context(val: &Value) -> String {
     if let Some(s) = val.as_str() {
         return s.trim().to_string();
@@ -1812,5 +3101,334 @@ mod tests {
         assert_eq!(rec.status, "approval_required");
         assert_eq!(rec.result["error"], "APPROVAL_REQUIRED");
         let _ = server.join();
+    }
+
+    #[tokio::test]
+    async fn test_revoke_reconciliation_tombstone_and_spool_purge() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("lia_revoke_test_{}", uuid::Uuid::new_v4()));
+        let _ = fs::create_dir_all(&dir);
+        let spool = dir.join("pending_ingest.jsonl");
+        let key = "s04-fixture-key-123";
+        append_spool_item(
+            &spool,
+            PendingIngestItem {
+                idempotency_key: key.into(),
+                action: "upsert".into(),
+                timestamp: "2026-12-06T00:00:00Z".into(),
+                session: "s04".into(),
+                source: "test".into(),
+                kind: "fact".into(),
+                scope: MemoryScope::Collective,
+                profile_id: None,
+                namespace: Some("s04".into()),
+                text: "fixture fact".into(),
+                attempts: 0,
+                next_retry_at: 0,
+            },
+        )
+        .unwrap();
+
+        // 1. CT112 404 -> UnsupportedByAuthority + local tombstone + spool purged.
+        let l404 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a404 = l404.local_addr().unwrap();
+        let s404 = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = l404.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let resp =
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let fed404 = FederationClient::new(Some(&format!("http://{a404}")), Some(2000)).unwrap();
+        let identity = FederationIdentity::from_config(None, Some("s04"));
+        let rep404 = fed404
+            .revoke_fact_with_reconciliation(
+                &spool,
+                key,
+                "s04 cleanup",
+                MemoryScope::Collective,
+                &identity,
+            )
+            .await;
+        assert_eq!(rep404.outcome, RevokeOutcome::UnsupportedByAuthority);
+        assert!(rep404.local_tombstone_recorded);
+        assert_eq!(rep404.spool_purged, 1);
+        assert!(load_spool_items(&spool).is_empty());
+        assert!(default_tombstone_path(&spool).exists());
+        let _ = s404.join();
+
+        // 2. CT112 200 with reconciled_authorities -> Revoked.
+        let l200 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a200 = l200.local_addr().unwrap();
+        let s200 = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = l200.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"status":"revoked","reconciled_authorities":["CT112","CT113/Qdrant","CT113/Graphiti"]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let fed200 = FederationClient::new(Some(&format!("http://{a200}")), Some(2000)).unwrap();
+        let rep200 = fed200
+            .revoke_fact_with_reconciliation(
+                &spool,
+                key,
+                "s04 cleanup",
+                MemoryScope::Collective,
+                &identity,
+            )
+            .await;
+        assert_eq!(rep200.outcome, RevokeOutcome::Revoked);
+        assert_eq!(rep200.reconciled_authorities.len(), 3);
+        assert!(rep200.local_tombstone_recorded);
+        let _ = s200.join();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_mcp_hub_http_discovery_call_and_fail_closed() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = if req.contains("tools/list") {
+                        r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"graphiti_context_readonly","description":"Read graph","annotations":{"readOnlyHint":true}},{"name":"filesystem_plan_write","description":"Write plan","annotations":{"readOnlyHint":false}}]}}"#
+                    } else {
+                        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok-from-ct220"}]}}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let mcp = McpHubClient::new(
+            None,
+            Some(format!("http://{addr}/mcp")),
+            Some("test-token".into()),
+            "http://127.0.0.1:19999",
+            Some(3000),
+        );
+        let identity = FederationIdentity::from_config(Some("default"), None);
+        let catalog = mcp.discover_tools(&identity).await;
+        assert!(catalog.online);
+        assert_eq!(catalog.transport, "http-jsonrpc-2.0");
+        assert_eq!(catalog.tools.len(), 2);
+
+        // Mutating tool must fail-closed without approved_sensitive.
+        let blocked = mcp
+            .call_tool(McpCallRequest {
+                tool_name: "filesystem_plan_write",
+                arguments: json!({}),
+                approved_sensitive: false,
+                local_only: false,
+                identity: &identity,
+            })
+            .await;
+        assert_eq!(blocked.status, "approval_required");
+
+        // Safe read-only tool succeeds.
+        let ok = mcp
+            .call_tool(McpCallRequest {
+                tool_name: "graphiti_context_readonly",
+                arguments: json!({}),
+                approved_sensitive: false,
+                local_only: false,
+                identity: &identity,
+            })
+            .await;
+        assert_eq!(ok.status, "completed");
+        assert_eq!(ok.service, "CT220");
+
+        // local_only blocks before any network call.
+        let local_blocked = mcp
+            .call_tool(McpCallRequest {
+                tool_name: "graphiti_context_readonly",
+                arguments: json!({}),
+                approved_sensitive: true,
+                local_only: true,
+                identity: &identity,
+            })
+            .await;
+        assert_eq!(local_blocked.status, "blocked_local_only");
+        let _ = server.join();
+    }
+
+    #[tokio::test]
+    async fn test_hermes_canonical_runs_lifecycle_and_artifact() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let (status_line, ctype, body) = if req.starts_with("POST /p/elys/v1/runs ") {
+                        (
+                            "HTTP/1.1 202 Accepted",
+                            "application/json",
+                            r#"{"object":"hermes.run","run_id":"run-s04-001","status":"queued"}"#,
+                        )
+                    } else if req.starts_with("GET /p/elys/v1/runs/run-s04-001 ") {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "application/json",
+                            r#"{"object":"hermes.run","run_id":"run-s04-001","status":"completed","output":{"text":"done"}}"#,
+                        )
+                    } else if req.starts_with("POST /p/elys/v1/runs/run-s04-001/stop ") {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "application/json",
+                            r#"{"object":"hermes.run","run_id":"run-s04-001","status":"cancelled"}"#,
+                        )
+                    } else {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "text/plain",
+                            "hermes-artifact-payload-s04",
+                        )
+                    };
+                    let resp = format!(
+                        "{status_line}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let hermes = HermesRunsClient::new(&format!("http://{addr}"), Some("k".into()), Some(3000));
+        let identity = FederationIdentity::from_config(Some("elys"), None);
+
+        let sub = hermes
+            .submit_job(
+                &HermesJobSubmitRequest {
+                    prompt: "verify s04 contract".into(),
+                    model: None,
+                    profile: Some("elys".into()),
+                    idempotency_key: Some("idem-s04".into()),
+                    metadata: json!({}),
+                },
+                &identity,
+                false,
+            )
+            .await;
+        assert_eq!(sub.run_id, "run-s04-001");
+        assert_eq!(sub.status, "queued");
+
+        let st = hermes
+            .get_job_status("run-s04-001", Some("elys"), &identity, false)
+            .await;
+        assert_eq!(st.status, "completed");
+
+        let cancelled = hermes
+            .cancel_job("run-s04-001", Some("elys"), &identity, false)
+            .await;
+        assert_eq!(cancelled.status, "cancelled");
+
+        let art = hermes
+            .fetch_artifact("art-s04-001", Some("elys"), &identity, false)
+            .await;
+        assert_eq!(art.status, "ok");
+        assert_eq!(art.size_bytes, "hermes-artifact-payload-s04".len());
+        assert!(art.checksum_sha256.is_some());
+        assert_eq!(
+            art.text_preview.as_deref(),
+            Some("hermes-artifact-payload-s04")
+        );
+
+        let local_blocked = hermes
+            .submit_job(
+                &HermesJobSubmitRequest {
+                    prompt: "blocked".into(),
+                    model: None,
+                    profile: None,
+                    idempotency_key: None,
+                    metadata: json!({}),
+                },
+                &identity,
+                true,
+            )
+            .await;
+        assert_eq!(local_blocked.status, "blocked_local_only");
+        let _ = server.join();
+    }
+
+    #[tokio::test]
+    async fn test_mcp_hub_stdio_jsonrpc_discovery_and_call() {
+        let script = r#"
+import sys, json
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    msg = json.loads(line)
+    mid = msg.get("id")
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}), flush=True)
+    elif m == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"tools":[{"name":"ct220_health_readonly","description":"CT220 health","annotations":{"readOnlyHint":True}}]}}), flush=True)
+    elif m == "tools/call":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"content":[{"type":"text","text":"ct220-stdio-ok"}]}}), flush=True)
+"#;
+        let dir = std::env::temp_dir().join(format!("lia_mcp_stdio_{}", uuid::Uuid::new_v4()));
+        let _ = fs::create_dir_all(&dir);
+        let py_path = dir.join("mock_mcp.py");
+        fs::write(&py_path, script).unwrap();
+
+        let mcp = McpHubClient::new(
+            Some(format!("python3 -u {}", py_path.display())),
+            None,
+            None,
+            "http://127.0.0.1:19999",
+            Some(4000),
+        );
+        let identity = FederationIdentity::from_config(Some("default"), None);
+        let cat = mcp.discover_tools(&identity).await;
+        assert!(cat.online, "stdio error: {:?}", cat.error);
+        assert_eq!(cat.transport, "stdio-jsonrpc-2.0");
+        assert_eq!(cat.tools.len(), 1);
+        assert_eq!(cat.tools[0].name, "ct220_health_readonly");
+
+        let res = mcp
+            .call_tool(McpCallRequest {
+                tool_name: "ct220_health_readonly",
+                arguments: json!({}),
+                approved_sensitive: false,
+                local_only: false,
+                identity: &identity,
+            })
+            .await;
+        assert_eq!(res.status, "completed");
+        assert_eq!(res.service, "CT220");
+        assert_eq!(res.result["content"][0]["text"], "ct220-stdio-ok");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
