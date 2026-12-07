@@ -37,6 +37,7 @@ use tokio_graceful::Shutdown;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 const DEFAULT_MODEL_NAME: &str = "default";
+const MAX_API_BODY_BYTES: usize = 16 * 1024 * 1024;
 const PLAYGROUND_HTML: &[u8] = include_bytes!("../assets/playground.html");
 const ARENA_HTML: &[u8] = include_bytes!("../assets/arena.html");
 
@@ -174,20 +175,22 @@ impl Server {
         let method = req.method().clone();
         let uri = req.uri().clone();
         let path = uri.path();
+        let req_origin = req
+            .headers()
+            .get(http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
 
-        let is_protected_route = path == "/v1/sessions"
-            || path.starts_with("/v1/sessions/")
-            || path.starts_with("/v1/federation/")
-            || path.starts_with("/v1/resources/")
-            || path.starts_with("/v1/capabilities/")
-            || path.starts_with("/v1/knowledge/")
-            || path.starts_with("/v1/performance/");
+        let protected = is_protected_route(path);
+        let html_ui = is_html_ui_route(path);
 
         if method == Method::OPTIONS {
             let mut res = Response::default();
             *res.status_mut() = StatusCode::NO_CONTENT;
-            if !is_protected_route {
-                set_cors_header(&mut res);
+            if protected || html_ui {
+                set_security_headers(&mut res);
+            } else {
+                set_cors_header(&mut res, req_origin.as_deref());
             }
             return Ok(res);
         }
@@ -195,7 +198,7 @@ impl Server {
         let exec_path = crate::perf::ExecutionPath::classify_route(path);
         self.perf.record_path(exec_path);
         let mut status = StatusCode::OK;
-        let res = if is_protected_route {
+        let res = if protected {
             if let Err((auth_status, msg)) = self.authorize_protected_request(req.headers()) {
                 status = auth_status;
                 Err(anyhow!("{msg}"))
@@ -219,10 +222,16 @@ impl Server {
                     status = StatusCode::METHOD_NOT_ALLOWED;
                     Err(anyhow!("Method Not Allowed"))
                 }
+            } else if path == "/v1/roles" {
+                self.list_roles()
+            } else if path == "/v1/rags" {
+                self.list_rags()
+            } else if path == "/v1/rags/search" {
+                self.search_rag(req, &mut status).await
             } else if path == "/v1/federation/status" && method == Method::GET {
                 self.federation_status_api().await
             } else if path == "/v1/federation/context" && method == Method::POST {
-                self.federation_context_api(req).await
+                self.federation_context_api(req, &mut status).await
             } else if path == "/v1/federation/memorize" && method == Method::POST {
                 self.federation_memorize_api(req, &mut status).await
             } else if path == "/v1/federation/revoke" && method == Method::POST {
@@ -232,29 +241,29 @@ impl Server {
             } else if path == "/v1/resources/status" && method == Method::GET {
                 self.resources_status_api().await
             } else if path == "/v1/resources/release" && method == Method::POST {
-                self.resources_release_api(req).await
+                self.resources_release_api(req, &mut status).await
             } else if path == "/v1/resources/reserve" && method == Method::POST {
-                self.resources_reserve_api(req).await
+                self.resources_reserve_api(req, &mut status).await
             } else if path == "/v1/resources/resume" && method == Method::POST {
                 self.resources_resume_api().await
             } else if path == "/v1/resources/events" && method == Method::GET {
                 self.resources_events_api().await
             } else if path == "/v1/capabilities/discover" && method == Method::GET {
-                self.capabilities_discover_api().await
+                self.capabilities_discover_api(&mut status).await
             } else if path == "/v1/capabilities/execute" && method == Method::POST {
                 self.capabilities_execute_api(req, &mut status).await
             } else if path == "/v1/capabilities/a2a/validate" && method == Method::POST {
-                self.capabilities_a2a_validate_api(req).await
+                self.capabilities_a2a_validate_api(req, &mut status).await
             } else if path == "/v1/capabilities/history" && method == Method::GET {
                 self.capabilities_history_api()
             } else if path == "/v1/knowledge/query" && method == Method::POST {
                 self.knowledge_query_api(req, &mut status).await
             } else if path == "/v1/knowledge/curation" && method == Method::GET {
-                self.knowledge_curation_api().await
+                self.knowledge_curation_api(&mut status).await
             } else if path == "/v1/knowledge/curate" && method == Method::POST {
                 self.knowledge_curate_api(req, &mut status).await
             } else if path == "/v1/knowledge/cleanup/dry-run" && method == Method::POST {
-                self.knowledge_cleanup_dry_run_api(req).await
+                self.knowledge_cleanup_dry_run_api(req, &mut status).await
             } else if path == "/v1/performance/status" && method == Method::GET {
                 self.performance_status_api()
             } else if path == "/v1/performance/cache/invalidate" && method == Method::POST {
@@ -266,17 +275,11 @@ impl Server {
         } else if path == "/v1/chat/completions" {
             self.chat_completions(req, &mut status).await
         } else if path == "/v1/embeddings" {
-            self.embeddings(req).await
+            self.embeddings(req, &mut status).await
         } else if path == "/v1/rerank" {
-            self.rerank(req).await
+            self.rerank(req, &mut status).await
         } else if path == "/v1/models" {
             self.list_models()
-        } else if path == "/v1/roles" {
-            self.list_roles()
-        } else if path == "/v1/rags" {
-            self.list_rags()
-        } else if path == "/v1/rags/search" {
-            self.search_rag(req).await
         } else if path == "/" {
             status = StatusCode::FOUND;
             self.root_redirect()
@@ -305,10 +308,10 @@ impl Server {
         if let Ok(hv) = http::HeaderValue::from_str(exec_path.as_header_value()) {
             res.headers_mut().insert("X-Lia-Execution-Path", hv);
         }
-        if is_protected_route {
+        if protected || html_ui {
             set_security_headers(&mut res);
         } else {
-            set_cors_header(&mut res);
+            set_cors_header(&mut res, req_origin.as_deref());
         }
         Ok(res)
     }
@@ -512,7 +515,7 @@ impl Server {
             .get(http::header::IF_MATCH)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.trim().trim_matches('"').to_string());
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid session json, {err}"))?;
 
@@ -706,8 +709,19 @@ impl Server {
         Ok(res)
     }
 
-    async fn federation_context_api(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+    async fn federation_context_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let Some(_permit) = self
+            .perf
+            .try_acquire_permit(crate::perf::ExecutionPath::Cognitive)
+        else {
+            *status = StatusCode::TOO_MANY_REQUESTS;
+            bail!("BACKPRESSURE_LIMIT: cognitive context concurrency limit reached");
+        };
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid federation request json, {err}"))?;
         let local_only = body["local_only"].as_bool().unwrap_or(false);
@@ -792,7 +806,7 @@ impl Server {
         req: hyper::Request<Incoming>,
         status: &mut StatusCode,
     ) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid memorize json, {err}"))?;
         let local_only = body["local_only"].as_bool().unwrap_or(false);
@@ -871,7 +885,7 @@ impl Server {
         req: hyper::Request<Incoming>,
         status: &mut StatusCode,
     ) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid revoke json, {err}"))?;
         let key = body["idempotency_key"].as_str().unwrap_or("");
@@ -961,8 +975,19 @@ impl Server {
         Ok(res)
     }
 
-    async fn search_rag(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+    async fn search_rag(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let Some(_permit) = self
+            .perf
+            .try_acquire_permit(crate::perf::ExecutionPath::Cognitive)
+        else {
+            *status = StatusCode::TOO_MANY_REQUESTS;
+            bail!("BACKPRESSURE_LIMIT: cognitive RAG search concurrency limit reached");
+        };
+        let req_body = collect_limited_body(req, status).await?;
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;
 
@@ -1008,8 +1033,12 @@ impl Server {
         Ok(res)
     }
 
-    async fn resources_release_api(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+    async fn resources_release_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = if req_body.is_empty() {
             json!({})
         } else {
@@ -1034,8 +1063,12 @@ impl Server {
         Ok(res)
     }
 
-    async fn resources_reserve_api(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+    async fn resources_reserve_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = if req_body.is_empty() {
             json!({})
         } else {
@@ -1051,6 +1084,7 @@ impl Server {
             .resources
             .reserve_studio(owner, reason, job_id, drain_ms)
             .await?;
+        self.perf.cache_invalidate("resources_status");
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
             .body(Full::new(Bytes::from(serde_json::to_string(&snap)?)).boxed())?;
@@ -1060,6 +1094,7 @@ impl Server {
     async fn resources_resume_api(&self) -> Result<AppResponse> {
         info!("AUDIT resource_resume requested");
         let snap = self.resources.resume_ai().await?;
+        self.perf.cache_invalidate("resources_status");
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
             .body(Full::new(Bytes::from(serde_json::to_string(&snap)?)).boxed())?;
@@ -1095,7 +1130,49 @@ impl Server {
         }
     }
 
-    async fn capabilities_discover_api(&self) -> Result<AppResponse> {
+    fn acquire_federated_guard(
+        &self,
+        op: &str,
+        status: &mut StatusCode,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        let Some(permit) = self
+            .perf
+            .try_acquire_permit(crate::perf::ExecutionPath::Federated)
+        else {
+            *status = StatusCode::TOO_MANY_REQUESTS;
+            bail!("BACKPRESSURE_LIMIT: federated {op} concurrency limit reached");
+        };
+        if !self.perf.allow_federated_call() {
+            *status = StatusCode::SERVICE_UNAVAILABLE;
+            bail!("CIRCUIT_OPEN: federation circuit breaker is open for {op}");
+        }
+        Ok(permit)
+    }
+
+    fn admission_blocked_response(
+        res_state: crate::resources::ResourceState,
+        msg: String,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        *status = StatusCode::SERVICE_UNAVAILABLE;
+        let err_body = json!({
+            "error": {
+                "code": if res_state == crate::resources::ResourceState::StudioReserved {
+                    "GPU_STUDIO_RESERVED"
+                } else {
+                    "GPU_ADMISSION_BLOCKED"
+                },
+                "state": res_state,
+                "message": msg,
+            }
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(err_body.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn capabilities_discover_api(&self, status: &mut StatusCode) -> Result<AppResponse> {
         if let Some(cached) = self.perf.cache_get("capabilities_discover") {
             let res = Response::builder()
                 .header("Content-Type", "application/json; charset=utf-8")
@@ -1103,12 +1180,7 @@ impl Server {
                 .body(Full::new(Bytes::from(cached.to_string())).boxed())?;
             return Ok(res);
         }
-        let Some(_permit) = self
-            .perf
-            .try_acquire_permit(crate::perf::ExecutionPath::Federated)
-        else {
-            bail!("BACKPRESSURE_LIMIT: federated discovery concurrency limit reached");
-        };
+        let _permit = self.acquire_federated_guard("discovery", status)?;
         let identity = crate::federation::FederationIdentity::from_config(
             self.config.federation_profile.as_deref(),
             self.config.federation_namespace.as_deref(),
@@ -1158,7 +1230,7 @@ impl Server {
         req: hyper::Request<Incoming>,
         status: &mut StatusCode,
     ) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid capability execute json, {err}"))?;
         let skill_id = body["skill"].as_str().unwrap_or("");
@@ -1166,6 +1238,11 @@ impl Server {
         let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
         let approved_sensitive = body["approved_sensitive"].as_bool().unwrap_or(false);
         let local_only = body["local_only"].as_bool().unwrap_or(false);
+        let _permit = if !local_only {
+            Some(self.acquire_federated_guard("capability execute", status)?)
+        } else {
+            None
+        };
         let profile_id = body["profile_id"]
             .as_str()
             .or(self.config.federation_profile.as_deref());
@@ -1185,6 +1262,13 @@ impl Server {
                 identity: &identity,
             })
             .await;
+        if !local_only {
+            if rec.status == "offline" {
+                self.perf.record_federated_failure();
+            } else {
+                self.perf.record_federated_success();
+            }
+        }
         self.record_capability_execution(&rec);
         if rec.status == "blocked_local_only" || rec.status == "denied" {
             *status = StatusCode::FORBIDDEN;
@@ -1200,16 +1284,36 @@ impl Server {
     async fn capabilities_a2a_validate_api(
         &self,
         req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
     ) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid A2A validate json, {err}"))?;
+        let local_only = body["local_only"].as_bool().unwrap_or(false);
+        if local_only {
+            *status = StatusCode::FORBIDDEN;
+            let blocked = json!({
+                "status": "blocked_local_only",
+                "error": "LOCAL_ONLY_BLOCKED",
+                "message": "Private/local-only sessions are strictly forbidden from federated A2A validation",
+            });
+            let res = Response::builder()
+                .header("Content-Type", "application/json; charset=utf-8")
+                .body(Full::new(Bytes::from(blocked.to_string())).boxed())?;
+            return Ok(res);
+        }
+        let _permit = self.acquire_federated_guard("a2a validate", status)?;
         let identity = crate::federation::FederationIdentity::from_config(
             self.config.federation_profile.as_deref(),
             self.config.federation_namespace.as_deref(),
         );
         let fed = self.config.federation_client()?;
         let rec = fed.validate_a2a_protocol(body, &identity).await;
+        if rec.status == "offline" {
+            self.perf.record_federated_failure();
+        } else {
+            self.perf.record_federated_success();
+        }
         self.record_capability_execution(&rec);
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
@@ -1231,7 +1335,7 @@ impl Server {
         req: hyper::Request<Incoming>,
         status: &mut StatusCode,
     ) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid knowledge query json, {err}"))?;
         let query = body["query"].as_str().unwrap_or("");
@@ -1241,6 +1345,12 @@ impl Server {
             .as_str()
             .unwrap_or("collective")
             .parse::<crate::federation::MemoryScope>()?;
+        let is_local_only = local_only || scope == crate::federation::MemoryScope::PrivateLocal;
+        let _permit = if !is_local_only {
+            Some(self.acquire_federated_guard("knowledge query", status)?)
+        } else {
+            None
+        };
         let profile_id = body["profile_id"]
             .as_str()
             .or(self.config.federation_profile.as_deref());
@@ -1254,6 +1364,13 @@ impl Server {
         let result = kc
             .retrieval_first_query(query, allow_research, local_only, &identity, scope)
             .await;
+        if !is_local_only {
+            if result.status == "offline" {
+                self.perf.record_federated_failure();
+            } else {
+                self.perf.record_federated_success();
+            }
+        }
         if result.status == "blocked_local_only" || result.status == "access_denied" {
             *status = StatusCode::FORBIDDEN;
         }
@@ -1263,7 +1380,8 @@ impl Server {
         Ok(res)
     }
 
-    async fn knowledge_curation_api(&self) -> Result<AppResponse> {
+    async fn knowledge_curation_api(&self, status: &mut StatusCode) -> Result<AppResponse> {
+        let _permit = self.acquire_federated_guard("knowledge curation", status)?;
         let identity = crate::federation::FederationIdentity::from_config(
             self.config.federation_profile.as_deref(),
             self.config.federation_namespace.as_deref(),
@@ -1271,6 +1389,11 @@ impl Server {
         let fed = self.config.federation_client()?;
         let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
         let queue = kc.fetch_curation_queue(&identity).await;
+        if queue["online"].as_bool() == Some(true) {
+            self.perf.record_federated_success();
+        } else {
+            self.perf.record_federated_failure();
+        }
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
             .body(Full::new(Bytes::from(queue.to_string())).boxed())?;
@@ -1282,9 +1405,16 @@ impl Server {
         req: hyper::Request<Incoming>,
         status: &mut StatusCode,
     ) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = collect_limited_body(req, status).await?;
         let candidate: crate::knowledge::CuratedCandidateInput = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid curate candidate json, {err}"))?;
+        let is_local_only =
+            candidate.local_only || candidate.scope == crate::federation::MemoryScope::PrivateLocal;
+        let _permit = if !is_local_only {
+            Some(self.acquire_federated_guard("knowledge curate", status)?)
+        } else {
+            None
+        };
         let identity = crate::federation::FederationIdentity::from_config(
             self.config.federation_profile.as_deref(),
             self.config.federation_namespace.as_deref(),
@@ -1295,7 +1425,10 @@ impl Server {
         let decision = kc
             .evaluate_and_optionally_promote(&candidate, &identity)
             .await;
-        if candidate.local_only || candidate.scope == crate::federation::MemoryScope::PrivateLocal {
+        if !is_local_only && decision.promoted {
+            self.perf.record_federated_success();
+        }
+        if is_local_only {
             *status = StatusCode::FORBIDDEN;
         }
         let res = Response::builder()
@@ -1307,8 +1440,9 @@ impl Server {
     async fn knowledge_cleanup_dry_run_api(
         &self,
         req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
     ) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+        let req_body = collect_limited_body(req, status).await?;
         let body: Value = if req_body.is_empty() {
             json!({ "candidates": [] })
         } else {
@@ -1335,29 +1469,14 @@ impl Server {
         req: hyper::Request<Incoming>,
         status: &mut StatusCode,
     ) -> Result<AppResponse> {
-        let _admission = match self.resources.try_admit_inference() {
+        let admission = match self.resources.try_admit_inference() {
             Ok(guard) => guard,
             Err((res_state, msg)) => {
-                *status = StatusCode::SERVICE_UNAVAILABLE;
-                let err_body = json!({
-                    "error": {
-                        "code": if res_state == crate::resources::ResourceState::StudioReserved {
-                            "GPU_STUDIO_RESERVED"
-                        } else {
-                            "GPU_ADMISSION_BLOCKED"
-                        },
-                        "state": res_state,
-                        "message": msg,
-                    }
-                });
-                let res = Response::builder()
-                    .header("Content-Type", "application/json; charset=utf-8")
-                    .body(Full::new(Bytes::from(err_body.to_string())).boxed())?;
-                return Ok(res);
+                return Self::admission_blocked_response(res_state, msg, status);
             }
         };
-        let _fast_path_guard = self.perf.enter_fast_path_inference();
-        let req_body = req.collect().await?.to_bytes();
+        let fast_path_guard = self.perf.enter_fast_path_inference();
+        let req_body = collect_limited_body(req, status).await?;
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;
 
@@ -1421,26 +1540,40 @@ impl Server {
         if stream {
             let (tx, mut rx) = unbounded_channel();
             tokio::spawn(async move {
+                let _admission = admission;
+                let _fast_path_guard = fast_path_guard;
                 let is_first = Arc::new(AtomicBool::new(true));
                 let (sse_tx, sse_rx) = unbounded_channel();
-                let mut handler = SseHandler::new(sse_tx, abort_signal);
+                let mut handler = SseHandler::new(sse_tx, abort_signal.clone());
                 async fn map_event(
                     mut sse_rx: UnboundedReceiver<SseEvent>,
                     tx: &UnboundedSender<ResEvent>,
                     is_first: Arc<AtomicBool>,
+                    abort_signal: AbortSignal,
                 ) {
                     while let Some(reply_event) = sse_rx.recv().await {
                         if is_first.load(Ordering::SeqCst) {
-                            let _ = tx.send(ResEvent::First(None));
-                            is_first.store(false, Ordering::SeqCst)
+                            if tx.send(ResEvent::First(None)).is_err() {
+                                abort_signal.set_ctrlc();
+                                sse_rx.close();
+                                break;
+                            }
+                            is_first.store(false, Ordering::SeqCst);
                         }
                         match reply_event {
                             SseEvent::Text(text) => {
-                                let _ = tx.send(ResEvent::Text(text));
+                                if tx.send(ResEvent::Text(text)).is_err() {
+                                    abort_signal.set_ctrlc();
+                                    sse_rx.close();
+                                    break;
+                                }
                             }
                             SseEvent::Done => {
-                                let _ = tx.send(ResEvent::Done);
+                                if tx.send(ResEvent::Done).is_err() {
+                                    abort_signal.set_ctrlc();
+                                }
                                 sse_rx.close();
+                                break;
                             }
                         }
                     }
@@ -1493,7 +1626,7 @@ impl Server {
                     handler.done();
                 }
                 tokio::join!(
-                    map_event(sse_rx, &tx, is_first.clone()),
+                    map_event(sse_rx, &tx, is_first.clone(), abort_signal),
                     chat_completions(
                         client.as_ref(),
                         &http_client,
@@ -1503,6 +1636,8 @@ impl Server {
                         is_first
                     ),
                 );
+                drop(_fast_path_guard);
+                drop(_admission);
             });
 
             let first_event = rx.recv().await;
@@ -1550,6 +1685,8 @@ impl Server {
             Ok(res)
         } else {
             let output = client.chat_completions_inner(&http_client, data).await?;
+            drop(fast_path_guard);
+            drop(admission);
             let res = Response::builder()
                 .header("Content-Type", "application/json")
                 .body(
@@ -1565,8 +1702,18 @@ impl Server {
         }
     }
 
-    async fn embeddings(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+    async fn embeddings(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let _admission = match self.resources.try_admit_inference() {
+            Ok(guard) => guard,
+            Err((res_state, msg)) => {
+                return Self::admission_blocked_response(res_state, msg, status);
+            }
+        };
+        let req_body = collect_limited_body(req, status).await?;
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;
 
@@ -1621,8 +1768,18 @@ impl Server {
         Ok(res)
     }
 
-    async fn rerank(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
-        let req_body = req.collect().await?.to_bytes();
+    async fn rerank(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let _admission = match self.resources.try_admit_inference() {
+            Ok(guard) => guard,
+            Err((res_state, msg)) => {
+                return Self::admission_blocked_response(res_state, msg, status);
+            }
+        };
+        let req_body = collect_limited_body(req, status).await?;
         let req_body: Value = serde_json::from_slice(&req_body)
             .map_err(|err| anyhow!("Invalid request json, {err}"))?;
 
@@ -1732,11 +1889,67 @@ fn generate_completion_id() -> String {
     format!("chatcmpl-{random_id}")
 }
 
-fn set_cors_header(res: &mut AppResponse) {
+async fn collect_limited_body(
+    req: hyper::Request<Incoming>,
+    status: &mut StatusCode,
+) -> Result<Bytes> {
+    if req
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .is_some_and(|len| len > MAX_API_BODY_BYTES)
+    {
+        *status = StatusCode::PAYLOAD_TOO_LARGE;
+        bail!("Request body exceeds maximum size of {MAX_API_BODY_BYTES} bytes");
+    }
+    let mut body = req.into_body();
+    let mut buf = Vec::new();
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res?;
+        if let Ok(data) = frame.into_data() {
+            if buf.len().saturating_add(data.len()) > MAX_API_BODY_BYTES {
+                *status = StatusCode::PAYLOAD_TOO_LARGE;
+                bail!("Request body exceeds maximum size of {MAX_API_BODY_BYTES} bytes");
+            }
+            buf.extend_from_slice(&data);
+        }
+    }
+    Ok(Bytes::from(buf))
+}
+
+fn is_protected_route(path: &str) -> bool {
+    path == "/v1/sessions"
+        || path.starts_with("/v1/sessions/")
+        || path.starts_with("/v1/federation/")
+        || path.starts_with("/v1/resources/")
+        || path.starts_with("/v1/capabilities/")
+        || path.starts_with("/v1/knowledge/")
+        || path.starts_with("/v1/performance/")
+        || path == "/v1/rags"
+        || path == "/v1/rags/search"
+        || path == "/v1/roles"
+}
+
+fn is_html_ui_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/" | "/playground" | "/playground.html" | "/arena" | "/arena.html"
+    )
+}
+
+fn set_cors_header(res: &mut AppResponse, origin: Option<&str>) {
     res.headers_mut().insert(
-        hyper::header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        hyper::header::HeaderValue::from_static("*"),
+        hyper::header::VARY,
+        hyper::header::HeaderValue::from_static("Origin"),
     );
+    if let Some(hv) = origin
+        .filter(|o| is_allowed_origin(o))
+        .and_then(|o| hyper::header::HeaderValue::from_str(o).ok())
+    {
+        res.headers_mut()
+            .insert(hyper::header::ACCESS_CONTROL_ALLOW_ORIGIN, hv);
+    }
     res.headers_mut().insert(
         hyper::header::ACCESS_CONTROL_ALLOW_METHODS,
         hyper::header::HeaderValue::from_static("GET,POST,PUT,PATCH,DELETE"),
@@ -2189,9 +2402,85 @@ mod tests {
         ));
         assert!(is_allowed_origin("https://lia-local.home"));
         assert!(is_allowed_origin("https://lia-local.home:443"));
+        assert!(!is_allowed_origin("https://evil.example"));
         assert!(!is_allowed_origin("https://evil.example.com"));
         assert!(!is_allowed_origin("http://127.0.0.1.evil.com"));
         assert!(!is_allowed_origin("null"));
+    }
+
+    #[test]
+    fn test_is_protected_route() {
+        assert!(is_protected_route("/v1/rags"));
+        assert!(is_protected_route("/v1/rags/search"));
+        assert!(is_protected_route("/v1/roles"));
+        assert!(is_protected_route("/v1/sessions"));
+        assert!(is_protected_route("/v1/sessions/default"));
+        assert!(is_protected_route("/v1/resources/status"));
+        assert!(is_protected_route("/v1/federation/status"));
+        assert!(is_protected_route("/v1/capabilities/discover"));
+        assert!(is_protected_route("/v1/knowledge/query"));
+        assert!(is_protected_route("/v1/performance/status"));
+        assert!(!is_protected_route("/v1/chat/completions"));
+        assert!(!is_protected_route("/v1/embeddings"));
+        assert!(!is_protected_route("/v1/rerank"));
+        assert!(!is_protected_route("/v1/models"));
+        assert!(!is_protected_route("/playground"));
+    }
+
+    #[test]
+    fn test_is_html_ui_route_and_origin_checked_cors() {
+        assert!(is_html_ui_route("/"));
+        assert!(is_html_ui_route("/playground"));
+        assert!(is_html_ui_route("/playground.html"));
+        assert!(is_html_ui_route("/arena"));
+        assert!(is_html_ui_route("/arena.html"));
+        assert!(!is_html_ui_route("/v1/chat/completions"));
+        assert!(!is_html_ui_route("/v1/models"));
+
+        let mut res_allowed = Response::new(Full::new(Bytes::new()).boxed());
+        set_cors_header(&mut res_allowed, Some("http://127.0.0.1:18080"));
+        assert_eq!(
+            res_allowed
+                .headers()
+                .get(hyper::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("http://127.0.0.1:18080")
+        );
+        assert_eq!(
+            res_allowed
+                .headers()
+                .get(hyper::header::VARY)
+                .and_then(|v| v.to_str().ok()),
+            Some("Origin")
+        );
+
+        let mut res_blocked = Response::new(Full::new(Bytes::new()).boxed());
+        set_cors_header(&mut res_blocked, Some("https://evil.example"));
+        assert!(res_blocked
+            .headers()
+            .get(hyper::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+        assert_eq!(
+            res_blocked
+                .headers()
+                .get(hyper::header::VARY)
+                .and_then(|v| v.to_str().ok()),
+            Some("Origin")
+        );
+
+        let mut res_no_origin = Response::new(Full::new(Bytes::new()).boxed());
+        set_cors_header(&mut res_no_origin, None);
+        assert!(res_no_origin
+            .headers()
+            .get(hyper::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+        assert_eq!(
+            res_no_origin
+                .headers()
+                .get(hyper::header::VARY)
+                .and_then(|v| v.to_str().ok()),
+            Some("Origin")
+        );
     }
 
     #[test]

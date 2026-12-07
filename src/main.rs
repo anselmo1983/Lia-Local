@@ -28,7 +28,7 @@ use crate::render::render_error;
 use crate::repl::Repl;
 use crate::utils::*;
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use clap::Parser;
 use inquire::Text;
 use parking_lot::RwLock;
@@ -63,7 +63,8 @@ async fn main() -> Result<()> {
         || cli.run_skill.is_some()
         || cli.knowledge_query.is_some()
         || cli.knowledge_curation
-        || cli.knowledge_cleanup_dry_run;
+        || cli.knowledge_cleanup_dry_run
+        || cli.perf_status;
     setup_logger(working_mode.is_serve())?;
     let config = Arc::new(RwLock::new(Config::init(working_mode, info_flag).await?));
     if let Err(err) = run(config, cli, text).await {
@@ -163,6 +164,19 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         || cli.resources_reserve
         || cli.resources_resume
     {
+        let action = if cli.resources_reserve {
+            "reserve"
+        } else if cli.resources_release {
+            "release"
+        } else if cli.resources_resume {
+            "resume"
+        } else {
+            "status"
+        };
+        if let Some(daemon_snap) = try_daemon_resources_api(action).await {
+            println!("{}", serde_json::to_string_pretty(&daemon_snap)?);
+            return Ok(());
+        }
         let ctrl = crate::resources::ResourceController::new(&Config::config_dir());
         let snap = if cli.resources_reserve {
             ctrl.reserve_studio("cli", "cli_studio_mode", None, 10_000)
@@ -258,8 +272,37 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         return Ok(());
     }
     if cli.knowledge_cleanup_dry_run {
-        let plan = crate::knowledge::build_governed_cleanup_plan(&[]);
-        println!("{}", serde_json::to_string_pretty(&plan)?);
+        let fed_identity = {
+            let cfg = config.read();
+            cfg.federation_client().ok().map(|fed| {
+                let identity = crate::federation::FederationIdentity::from_config(
+                    cfg.federation_profile.as_deref(),
+                    cfg.federation_namespace.as_deref(),
+                );
+                (fed, identity)
+            })
+        };
+        let (candidates, used_fixture) = match fed_identity {
+            Some((fed, identity)) => {
+                let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+                let queue = kc.fetch_curation_queue(&identity).await;
+                crate::repl::cleanup_candidates_from_curation_queue(&queue)
+            }
+            None => crate::repl::cleanup_candidates_from_curation_queue(&serde_json::json!({})),
+        };
+        let plan = crate::knowledge::build_governed_cleanup_plan(&candidates);
+        let mut out = serde_json::to_value(&plan)?;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert(
+                "candidate_source".to_string(),
+                serde_json::json!(if used_fixture {
+                    "synthetic_dry_run_fixture"
+                } else {
+                    "ct112_curation_queue"
+                }),
+            );
+        }
+        println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
     if cli.perf_status {
@@ -320,6 +363,7 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         return Ok(());
     }
     if cli.execute && !is_repl {
+        let _admission = admit_cli_inference()?;
         let input = create_input(&config, text, &cli.file, abort_signal.clone()).await?;
         shell_execute(&config, &SHELL, input, abort_signal.clone()).await?;
         return Ok(());
@@ -327,6 +371,7 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
     config.write().apply_prelude()?;
     match is_repl {
         false => {
+            let _admission = admit_cli_inference()?;
             let mut input = create_input(&config, text, &cli.file, abort_signal.clone()).await?;
             input.use_embeddings(abort_signal.clone()).await?;
             start_directive(&config, input, cli.code, abort_signal).await
@@ -495,6 +540,47 @@ async fn create_input(
         bail!("No input");
     }
     Ok(input)
+}
+
+fn admit_cli_inference() -> Result<crate::resources::AdmissionGuard> {
+    let ctrl = crate::resources::ResourceController::new(&Config::config_dir());
+    ctrl.try_admit_inference()
+        .map_err(|(_, msg)| anyhow!("{msg}"))
+}
+
+async fn try_daemon_resources_api(action: &str) -> Option<serde_json::Value> {
+    let token = env::var("LIA_SESSION_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let base_url = env::var("LIA_LOCAL_AI_URL")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| token.as_ref().map(|_| "http://127.0.0.1:18080".to_string()))?;
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .no_proxy()
+        .build()
+        .ok()?;
+    let url = format!("{base_url}/v1/resources/{action}");
+    let mut req = match action {
+        "status" => client.get(&url),
+        "reserve" => client.post(&url).json(&serde_json::json!({
+            "owner": "cli",
+            "reason": "cli_studio_mode",
+        })),
+        _ => client.post(&url).json(&serde_json::json!({})),
+    };
+    if let Some(tok) = token {
+        req = req.header("x-lia-session-token", tok);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<serde_json::Value>().await.ok()
 }
 
 fn setup_logger(is_serve: bool) -> Result<()> {
