@@ -1156,7 +1156,8 @@
     }
 
     .input-panel-inner:focus-within {
-      border-color: var(--border-strong);
+      border-color: var(--input-border-focus);
+      box-shadow: 0 0 0 1px var(--input-border-focus), var(--shadow-composer);
     }
 
     .input-image-bar {
@@ -1469,7 +1470,7 @@
       </div>
     </header>
 
-    <main id="main-content" class="chats" tabindex="-1"></main>
+    <main id="main-content" class="chats" tabindex="-1"><h1 class="sr-only">LIA Local AI Arena</h1></main>
 
     <footer class="input-panel">
       <div class="composer-container">
@@ -1488,7 +1489,7 @@
 
           <div class="composer-toolbar">
             <div class="composer-toolbar-left">
-              <input type="file" id="file-input" class="sr-only" multiple accept=".jpg,.jpeg,.png,.webp">
+              <input type="file" id="file-input" class="sr-only" aria-label="Attach images" tabindex="-1" multiple accept=".jpg,.jpeg,.png,.webp">
               <button type="button" id="attach-img-btn" class="composer-tool-btn" aria-label="Attach images" title="Attach images" hidden>
                 <svg fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -1901,7 +1902,7 @@
           return list.map(m => `<option value="${escapeForHTML(m.id)}"${m.id === selected ? " selected" : ""}>${escapeForHTML(m.id)}</option>`).join("");
         };
 
-        main.innerHTML = this.chats.map((chat, idx) => `
+        main.innerHTML = '<h1 class="sr-only">LIA Local AI Arena</h1>' + this.chats.map((chat, idx) => `
           <section class="chat-panel" data-col-index="${idx}" aria-label="Model column ${this.columnLabel(idx)}">
             <div class="chat-header">
               <span class="col-badge" aria-hidden="true">${this.columnLabel(idx)}</span>
