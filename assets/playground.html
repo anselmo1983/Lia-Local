@@ -2572,12 +2572,15 @@
                 <span x-text="knowledgeBusy ? '…' : 'Query'"></span>
               </button>
             </div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px;">
-              <button type="button" class="btn-secondary" @click="loadKnowledgeCuration()" :disabled="knowledgeBusy" style="font-size: 11px; padding: 5px 8px;">
-                Curation Queue
+            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-bottom: 6px;">
+              <button type="button" class="btn-secondary" @click="loadKnowledgeCuration()" :disabled="knowledgeBusy" style="font-size: 11px; padding: 5px 6px;">
+                Curation
               </button>
-              <button type="button" class="btn-secondary" @click="runKnowledgeCleanupDryRun()" :disabled="knowledgeBusy" style="font-size: 11px; padding: 5px 8px;">
-                Cleanup Dry-Run
+              <button type="button" class="btn-secondary" @click="runKnowledgeRevalidate()" :disabled="knowledgeBusy || !knowledgeQuery.trim() || sessionLocalOnly" style="font-size: 11px; padding: 5px 6px;">
+                Revalidate
+              </button>
+              <button type="button" class="btn-secondary" @click="runKnowledgeCleanupDryRun()" :disabled="knowledgeBusy" style="font-size: 11px; padding: 5px 6px;">
+                Cleanup
               </button>
             </div>
             <template x-if="knowledgeLastResult">
@@ -2628,6 +2631,36 @@
                 <div x-text="JSON.stringify(lastCapabilityExec.result).slice(0, 320)"></div>
               </div>
             </template>
+            <div style="margin-top: 6px; border-top: 1px solid var(--border); padding-top: 6px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <span style="font-size: 10.5px; color: var(--text-muted);">MCP Hub (<span x-text="mcpCatalog.online ? ((mcpCatalog.tools || []).length + ' tools') : 'On-Demand'"></span>)</span>
+                <button type="button" class="btn-secondary" @click="discoverMcpTools()" :disabled="capabilityBusy" style="font-size: 10px; padding: 2px 6px;">Discover MCP</button>
+              </div>
+              <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+                <select aria-label="Discovered MCP tool" x-model="selectedMcpTool" :disabled="!mcpCatalog.online || sessionLocalOnly" style="flex: 1; font-size: 11px;">
+                  <option value="">Select MCP tool…</option>
+                  <template x-for="t in (mcpCatalog.tools || [])" :key="t.name">
+                    <option :value="t.name" x-text="t.name + (t.safe ? '' : ' (approval)')"></option>
+                  </template>
+                </select>
+                <button type="button" class="btn-secondary" @click="callSelectedMcpTool(false)" :disabled="capabilityBusy || !selectedMcpTool || !mcpCatalog.online || sessionLocalOnly" style="font-size: 11px; padding: 4px 8px;">Call</button>
+              </div>
+            </div>
+            <div style="margin-top: 6px; border-top: 1px solid var(--border); padding-top: 6px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <span style="font-size: 10.5px; color: var(--text-muted);">CT201 Hermes Jobs</span>
+                <span style="font-size: 10px; color: var(--text-muted);" x-text="hermesLastJob ? hermesLastJob.status : 'On-Demand'"></span>
+              </div>
+              <div style="display: flex; gap: 6px; margin-bottom: 4px;">
+                <input type="text" x-model="hermesPrompt" placeholder="Hermes async job prompt…" :disabled="sessionLocalOnly || capabilityBusy" style="flex: 1; font-size: 11px;">
+                <button type="button" class="btn-secondary" @click="submitHermesJob()" :disabled="capabilityBusy || !hermesPrompt.trim() || sessionLocalOnly" style="font-size: 11px; padding: 4px 8px;">Submit</button>
+              </div>
+              <div style="display: flex; gap: 6px; margin-bottom: 4px;">
+                <input type="text" x-model="hermesRunId" placeholder="run_id…" :disabled="sessionLocalOnly || capabilityBusy" style="flex: 1; font-size: 11px;">
+                <button type="button" class="btn-secondary" @click="checkHermesJobStatus()" :disabled="capabilityBusy || !hermesRunId.trim() || sessionLocalOnly" style="font-size: 10.5px; padding: 3px 6px;">Status</button>
+                <button type="button" class="btn-secondary" @click="cancelHermesJob()" :disabled="capabilityBusy || !hermesRunId.trim() || sessionLocalOnly" style="font-size: 10.5px; padding: 3px 6px;">Cancel</button>
+              </div>
+            </div>
             <div style="margin-top: 6px; border-top: 1px solid var(--border); padding-top: 4px;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                 <span style="font-size: 10.5px; color: var(--text-muted);">Recent Executions (<span x-text="capabilityHistory.length"></span>)</span>
@@ -2894,6 +2927,16 @@
         },
         selectedSkill: "",
         skillInput: "",
+        mcpCatalog: {
+          online: false,
+          authority: "",
+          transport: "",
+          tools: [],
+        },
+        selectedMcpTool: "",
+        hermesPrompt: "",
+        hermesRunId: "",
+        hermesLastJob: null,
         capabilityBusy: false,
         lastCapabilityExec: null,
         capabilityHistory: [],
@@ -3447,6 +3490,30 @@
           }
         },
 
+        async runKnowledgeRevalidate() {
+          if (!this.knowledgeQuery.trim() || this.knowledgeBusy || this.sessionLocalOnly) return;
+          this.knowledgeBusy = true;
+          try {
+            const res = await fetch(`${KNOWLEDGE_API}/revalidate`, {
+              method: "POST",
+              headers: getSessionHeaders(),
+              body: JSON.stringify({
+                query: this.knowledgeQuery.trim(),
+                allow_research: true,
+                local_only: this.sessionLocalOnly,
+                scope: this.settings.scope || "collective",
+              }),
+            });
+            const data = await res.json();
+            this.knowledgeLastResult = data;
+            toast(`Revalidate: ${data.status || res.status} (${data.recommended_verdict || "WATCH"})`);
+          } catch {
+            toast("Knowledge revalidation failed");
+          } finally {
+            this.knowledgeBusy = false;
+          }
+        },
+
         async loadKnowledgeCuration() {
           this.knowledgeBusy = true;
           try {
@@ -3591,6 +3658,135 @@
             this.capabilityHistory = Array.isArray(data?.data) ? data.data : [];
           } catch {
             // Ignore offline history errors
+          }
+        },
+
+        async discoverMcpTools() {
+          this.capabilityBusy = true;
+          try {
+            const res = await fetch(`${CAPABILITIES_API}/mcp/tools`, { headers: getSessionHeaders() });
+            if (!res.ok) return;
+            this.mcpCatalog = await res.json();
+            toast(this.mcpCatalog.online
+              ? `MCP Hub (${this.mcpCatalog.transport}): ${(this.mcpCatalog.tools || []).length} tools`
+              : "MCP Hub offline");
+          } catch {
+            this.mcpCatalog.online = false;
+          } finally {
+            this.capabilityBusy = false;
+          }
+        },
+
+        async callSelectedMcpTool(approvedSensitive) {
+          if (!this.selectedMcpTool || this.capabilityBusy || this.sessionLocalOnly) return;
+          this.capabilityBusy = true;
+          try {
+            const res = await fetch(`${CAPABILITIES_API}/mcp/call`, {
+              method: "POST",
+              headers: getSessionHeaders(),
+              body: JSON.stringify({
+                tool: this.selectedMcpTool,
+                arguments: {},
+                approved_sensitive: !!approvedSensitive,
+                local_only: this.sessionLocalOnly,
+                profile_id: this.settings.profileId || undefined,
+              }),
+            });
+            const rec = await res.json();
+            this.lastCapabilityExec = rec;
+            if (res.status === 428 && rec?.status === "approval_required" && !approvedSensitive) {
+              this.capabilityBusy = false;
+              if (window.confirm(`MCP tool "${this.selectedMcpTool}" requires explicit approval. Execute?`)) {
+                await this.callSelectedMcpTool(true);
+              }
+              return;
+            }
+            toast(`MCP ${this.selectedMcpTool}: ${rec?.status || res.status}`);
+            this.loadCapabilityHistory();
+          } catch {
+            toast("MCP tool call failed");
+          } finally {
+            this.capabilityBusy = false;
+          }
+        },
+
+        async submitHermesJob() {
+          if (!this.hermesPrompt.trim() || this.capabilityBusy || this.sessionLocalOnly) return;
+          this.capabilityBusy = true;
+          try {
+            const res = await fetch(`${CAPABILITIES_API}/jobs/submit`, {
+              method: "POST",
+              headers: getSessionHeaders(),
+              body: JSON.stringify({
+                prompt: this.hermesPrompt.trim(),
+                profile: this.settings.profileId || undefined,
+                local_only: this.sessionLocalOnly,
+              }),
+            });
+            const job = await res.json();
+            this.hermesLastJob = job;
+            if (job.run_id) this.hermesRunId = job.run_id;
+            this.lastCapabilityExec = {
+              service: "CT201",
+              target: job.run_id || "hermes_job",
+              status: job.status,
+              duration_ms: job.duration_ms || 0,
+              result: job,
+            };
+            toast(`Hermes job: ${job.status || res.status}`);
+            this.loadCapabilityHistory();
+          } catch {
+            toast("Hermes job submit failed");
+          } finally {
+            this.capabilityBusy = false;
+          }
+        },
+
+        async checkHermesJobStatus() {
+          if (!this.hermesRunId.trim() || this.capabilityBusy || this.sessionLocalOnly) return;
+          this.capabilityBusy = true;
+          try {
+            const q = this.settings.profileId ? `?profile=${encodeURIComponent(this.settings.profileId)}` : "";
+            const res = await fetch(`${CAPABILITIES_API}/jobs/${encodeURIComponent(this.hermesRunId.trim())}${q}`, {
+              headers: getSessionHeaders(),
+            });
+            const job = await res.json();
+            this.hermesLastJob = job;
+            this.lastCapabilityExec = {
+              service: "CT201",
+              target: job.run_id || this.hermesRunId.trim(),
+              status: job.status,
+              duration_ms: job.duration_ms || 0,
+              result: job,
+            };
+            toast(`Hermes status: ${job.status || res.status}`);
+          } catch {
+            toast("Hermes status check failed");
+          } finally {
+            this.capabilityBusy = false;
+          }
+        },
+
+        async cancelHermesJob() {
+          if (!this.hermesRunId.trim() || this.capabilityBusy || this.sessionLocalOnly) return;
+          this.capabilityBusy = true;
+          try {
+            const res = await fetch(`${CAPABILITIES_API}/jobs/${encodeURIComponent(this.hermesRunId.trim())}/cancel`, {
+              method: "POST",
+              headers: getSessionHeaders(),
+              body: JSON.stringify({
+                profile: this.settings.profileId || undefined,
+                local_only: this.sessionLocalOnly,
+              }),
+            });
+            const job = await res.json();
+            this.hermesLastJob = job;
+            toast(`Hermes cancel: ${job.status || res.status}`);
+            this.loadCapabilityHistory();
+          } catch {
+            toast("Hermes cancel failed");
+          } finally {
+            this.capabilityBusy = false;
           }
         },
 

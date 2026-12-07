@@ -252,6 +252,41 @@ impl Server {
                 self.capabilities_discover_api(&mut status).await
             } else if path == "/v1/capabilities/execute" && method == Method::POST {
                 self.capabilities_execute_api(req, &mut status).await
+            } else if path == "/v1/capabilities/mcp/tools" && method == Method::GET {
+                self.capabilities_mcp_tools_api(&mut status).await
+            } else if path == "/v1/capabilities/mcp/call" && method == Method::POST {
+                self.capabilities_mcp_call_api(req, &mut status).await
+            } else if path == "/v1/capabilities/jobs/submit" && method == Method::POST {
+                self.capabilities_jobs_submit_api(req, &mut status).await
+            } else if let Some(artifact_id) = path
+                .strip_prefix("/v1/capabilities/jobs/artifacts/")
+                .filter(|id| !id.is_empty() && !id.contains('/') && method == Method::GET)
+            {
+                let profile = req
+                    .uri()
+                    .query()
+                    .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("profile=")))
+                    .map(|s| s.to_string());
+                self.capabilities_jobs_artifact_api(artifact_id, profile.as_deref(), &mut status)
+                    .await
+            } else if let Some(run_id) = path
+                .strip_prefix("/v1/capabilities/jobs/")
+                .and_then(|rest| rest.strip_suffix("/cancel"))
+                .filter(|id| !id.is_empty() && !id.contains('/') && method == Method::POST)
+            {
+                self.capabilities_jobs_cancel_api(run_id, req, &mut status)
+                    .await
+            } else if let Some(run_id) = path
+                .strip_prefix("/v1/capabilities/jobs/")
+                .filter(|id| !id.is_empty() && !id.contains('/') && method == Method::GET)
+            {
+                let profile = req
+                    .uri()
+                    .query()
+                    .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("profile=")))
+                    .map(|s| s.to_string());
+                self.capabilities_jobs_status_api(run_id, profile.as_deref(), &mut status)
+                    .await
             } else if path == "/v1/capabilities/a2a/validate" && method == Method::POST {
                 self.capabilities_a2a_validate_api(req, &mut status).await
             } else if path == "/v1/capabilities/history" && method == Method::GET {
@@ -262,6 +297,8 @@ impl Server {
                 self.knowledge_curation_api(&mut status).await
             } else if path == "/v1/knowledge/curate" && method == Method::POST {
                 self.knowledge_curate_api(req, &mut status).await
+            } else if path == "/v1/knowledge/revalidate" && method == Method::POST {
+                self.knowledge_revalidate_api(req, &mut status).await
             } else if path == "/v1/knowledge/cleanup/dry-run" && method == Method::POST {
                 self.knowledge_cleanup_dry_run_api(req, &mut status).await
             } else if path == "/v1/performance/status" && method == Method::GET {
@@ -903,10 +940,10 @@ impl Server {
         let identity = crate::federation::FederationIdentity::from_config(profile_id, namespace);
         let fed = self.config.federation_client()?;
         let spool_path = self.config.spool_file();
-        let outcome = fed
-            .revoke_fact(&spool_path, key, reason, scope, &identity)
+        let report = fed
+            .revoke_fact_with_reconciliation(&spool_path, key, reason, scope, &identity)
             .await;
-        let outcome_str = match outcome {
+        let outcome_str = match report.outcome {
             crate::federation::RevokeOutcome::Revoked => "revoked",
             crate::federation::RevokeOutcome::Spooled => "spooled",
             crate::federation::RevokeOutcome::Denied => {
@@ -918,12 +955,23 @@ impl Server {
                 "unsupported_by_authority"
             }
         };
+        info!(
+            "AUDIT federation_revoke key={} outcome={} tombstone={} spool_purged={}",
+            key, outcome_str, report.local_tombstone_recorded, report.spool_purged
+        );
         let data = json!({
             "outcome": outcome_str,
-            "idempotency_key": key,
+            "audit_id": report.audit_id,
+            "idempotency_key": report.idempotency_key,
+            "authority": report.authority,
+            "reconciled_authorities": report.reconciled_authorities,
+            "local_tombstone_recorded": report.local_tombstone_recorded,
+            "spool_purged": report.spool_purged,
             "scope": scope.as_str(),
             "profile_id": identity.profile_id,
             "namespace": identity.namespace,
+            "timestamp": report.timestamp,
+            "detail": report.detail,
         });
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
@@ -1278,6 +1326,333 @@ impl Server {
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
             .body(Full::new(Bytes::from(serde_json::to_string(&rec)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn capabilities_mcp_tools_api(&self, status: &mut StatusCode) -> Result<AppResponse> {
+        if let Some(cached) = self.perf.cache_get("capabilities_mcp_tools") {
+            let res = Response::builder()
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("X-Lia-Cache", "HIT")
+                .body(Full::new(Bytes::from(cached.to_string())).boxed())?;
+            return Ok(res);
+        }
+        let _permit = self.acquire_federated_guard("mcp tools discovery", status)?;
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let fed = self.config.federation_client()?;
+        let mcp = crate::federation::McpHubClient::from_env(fed.base_url(), None);
+        let catalog = mcp.discover_tools(&identity).await;
+        let val = serde_json::to_value(&catalog)?;
+        if catalog.online {
+            self.perf.record_federated_success();
+            self.perf.cache_set(
+                "capabilities_mcp_tools",
+                val.clone(),
+                std::time::Duration::from_secs(crate::perf::CACHE_TTL_CAPABILITIES_DISCOVER_SECS),
+            );
+        } else {
+            self.perf.record_federated_failure();
+        }
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .header("X-Lia-Cache", "MISS")
+            .body(Full::new(Bytes::from(val.to_string())).boxed())?;
+        Ok(res)
+    }
+
+    async fn capabilities_mcp_call_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = collect_limited_body(req, status).await?;
+        let body: Value = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid MCP call json, {err}"))?;
+        let tool_name = body["tool"]
+            .as_str()
+            .or_else(|| body["name"].as_str())
+            .unwrap_or("");
+        let arguments = body
+            .get("arguments")
+            .or_else(|| body.get("args"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let approved_sensitive = body["approved_sensitive"].as_bool().unwrap_or(false);
+        let local_only = body["local_only"].as_bool().unwrap_or(false);
+        let _permit = if !local_only {
+            Some(self.acquire_federated_guard("mcp tool call", status)?)
+        } else {
+            None
+        };
+        let profile_id = body["profile_id"]
+            .as_str()
+            .or(self.config.federation_profile.as_deref());
+        let namespace = body["namespace"]
+            .as_str()
+            .or(self.config.federation_namespace.as_deref());
+        let identity = crate::federation::FederationIdentity::from_config(profile_id, namespace);
+        let fed = self.config.federation_client()?;
+        let mcp = crate::federation::McpHubClient::from_env(fed.base_url(), None);
+        info!("AUDIT mcp_tool_call tool={tool_name} local_only={local_only}");
+        let rec = mcp
+            .call_tool(crate::federation::McpCallRequest {
+                tool_name,
+                arguments,
+                approved_sensitive,
+                local_only,
+                identity: &identity,
+            })
+            .await;
+        if !local_only {
+            if rec.status == "offline" {
+                self.perf.record_federated_failure();
+            } else {
+                self.perf.record_federated_success();
+            }
+        }
+        self.record_capability_execution(&rec);
+        if rec.status == "blocked_local_only" || rec.status == "denied" {
+            *status = StatusCode::FORBIDDEN;
+        } else if rec.status == "approval_required" {
+            *status = StatusCode::PRECONDITION_REQUIRED;
+        } else if rec.status == "offline" {
+            *status = StatusCode::SERVICE_UNAVAILABLE;
+        }
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&rec)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn capabilities_jobs_submit_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = collect_limited_body(req, status).await?;
+        let body: Value = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid Hermes job submit json, {err}"))?;
+        let local_only = body["local_only"].as_bool().unwrap_or(false);
+        let _permit = if !local_only {
+            Some(self.acquire_federated_guard("hermes job submit", status)?)
+        } else {
+            None
+        };
+        let profile_id = body["profile_id"]
+            .as_str()
+            .or(self.config.federation_profile.as_deref());
+        let namespace = body["namespace"]
+            .as_str()
+            .or(self.config.federation_namespace.as_deref());
+        let identity = crate::federation::FederationIdentity::from_config(profile_id, namespace);
+        let submit_req = crate::federation::HermesJobSubmitRequest {
+            prompt: body["prompt"]
+                .as_str()
+                .or_else(|| body["input"].as_str())
+                .unwrap_or("")
+                .to_string(),
+            model: body["model"].as_str().map(|s| s.to_string()),
+            profile: body["profile"].as_str().map(|s| s.to_string()),
+            idempotency_key: body["idempotency_key"].as_str().map(|s| s.to_string()),
+            metadata: body.get("metadata").cloned().unwrap_or_else(|| json!({})),
+        };
+        let hermes = crate::federation::HermesRunsClient::from_env(None);
+        info!("AUDIT hermes_job_submit local_only={local_only}");
+        let job = hermes.submit_job(&submit_req, &identity, local_only).await;
+        if !local_only {
+            if job.status == "offline" {
+                self.perf.record_federated_failure();
+            } else {
+                self.perf.record_federated_success();
+            }
+        }
+        self.record_capability_execution(&crate::federation::CapabilityExecutionRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: job.timestamp.clone(),
+            kind: "hermes_job_submit".into(),
+            target: if job.run_id.is_empty() {
+                "CT201:/v1/runs".into()
+            } else {
+                job.run_id.clone()
+            },
+            service: "CT201".into(),
+            profile_id: identity.profile_id.clone(),
+            status: job.status.clone(),
+            duration_ms: job.duration_ms,
+            result: serde_json::to_value(&job).unwrap_or_else(|_| json!({})),
+        });
+        match job.status.as_str() {
+            "blocked_local_only" | "denied" => *status = StatusCode::FORBIDDEN,
+            "offline" => *status = StatusCode::SERVICE_UNAVAILABLE,
+            "queued" | "running" => *status = StatusCode::ACCEPTED,
+            _ => {}
+        }
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&job)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn capabilities_jobs_status_api(
+        &self,
+        run_id: &str,
+        profile: Option<&str>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let _permit = self.acquire_federated_guard("hermes job status", status)?;
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let hermes = crate::federation::HermesRunsClient::from_env(None);
+        let job = hermes
+            .get_job_status(run_id, profile, &identity, false)
+            .await;
+        if job.status == "offline" {
+            self.perf.record_federated_failure();
+            *status = StatusCode::SERVICE_UNAVAILABLE;
+        } else {
+            self.perf.record_federated_success();
+            if job.status == "denied" {
+                *status = StatusCode::FORBIDDEN;
+            }
+        }
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&job)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn capabilities_jobs_cancel_api(
+        &self,
+        run_id: &str,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = collect_limited_body(req, status).await?;
+        let body: Value = if req_body.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&req_body)
+                .map_err(|err| anyhow!("Invalid Hermes cancel json, {err}"))?
+        };
+        let local_only = body["local_only"].as_bool().unwrap_or(false);
+        let profile = body["profile"].as_str();
+        let _permit = if !local_only {
+            Some(self.acquire_federated_guard("hermes job cancel", status)?)
+        } else {
+            None
+        };
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let hermes = crate::federation::HermesRunsClient::from_env(None);
+        info!("AUDIT hermes_job_cancel run_id={run_id}");
+        let job = hermes
+            .cancel_job(run_id, profile, &identity, local_only)
+            .await;
+        if !local_only {
+            if job.status == "offline" {
+                self.perf.record_federated_failure();
+                *status = StatusCode::SERVICE_UNAVAILABLE;
+            } else {
+                self.perf.record_federated_success();
+            }
+        }
+        if job.status == "blocked_local_only" || job.status == "denied" {
+            *status = StatusCode::FORBIDDEN;
+        }
+        self.record_capability_execution(&crate::federation::CapabilityExecutionRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: job.timestamp.clone(),
+            kind: "hermes_job_cancel".into(),
+            target: run_id.to_string(),
+            service: "CT201".into(),
+            profile_id: identity.profile_id.clone(),
+            status: job.status.clone(),
+            duration_ms: job.duration_ms,
+            result: serde_json::to_value(&job).unwrap_or_else(|_| json!({})),
+        });
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&job)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn capabilities_jobs_artifact_api(
+        &self,
+        artifact_id: &str,
+        profile: Option<&str>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let _permit = self.acquire_federated_guard("hermes job artifact", status)?;
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let hermes = crate::federation::HermesRunsClient::from_env(None);
+        let art = hermes
+            .fetch_artifact(artifact_id, profile, &identity, false)
+            .await;
+        match art.status.as_str() {
+            "offline" => {
+                self.perf.record_federated_failure();
+                *status = StatusCode::SERVICE_UNAVAILABLE;
+            }
+            "denied" => {
+                self.perf.record_federated_success();
+                *status = StatusCode::FORBIDDEN;
+            }
+            _ => {
+                self.perf.record_federated_success();
+            }
+        }
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&art)?)).boxed())?;
+        Ok(res)
+    }
+
+    async fn knowledge_revalidate_api(
+        &self,
+        req: hyper::Request<Incoming>,
+        status: &mut StatusCode,
+    ) -> Result<AppResponse> {
+        let req_body = collect_limited_body(req, status).await?;
+        let reval_req: crate::knowledge::RevalidationRequest = serde_json::from_slice(&req_body)
+            .map_err(|err| anyhow!("Invalid knowledge revalidate json, {err}"))?;
+        let is_local_only =
+            reval_req.local_only || reval_req.scope == crate::federation::MemoryScope::PrivateLocal;
+        let _permit = if !is_local_only {
+            Some(self.acquire_federated_guard("knowledge revalidate", status)?)
+        } else {
+            None
+        };
+        let identity = crate::federation::FederationIdentity::from_config(
+            self.config.federation_profile.as_deref(),
+            self.config.federation_namespace.as_deref(),
+        );
+        let fed = self.config.federation_client()?;
+        let kc = crate::knowledge::KnowledgeLifecycleClient::from_federation(&fed);
+        info!("AUDIT knowledge_revalidate query={}", reval_req.query);
+        let result = kc.revalidate_knowledge(&reval_req, &identity).await;
+        if !is_local_only {
+            if result.status == "offline" {
+                self.perf.record_federated_failure();
+            } else {
+                self.perf.record_federated_success();
+            }
+        }
+        if result.status == "blocked_local_only" || result.status == "access_denied" {
+            *status = StatusCode::FORBIDDEN;
+        }
+        let res = Response::builder()
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(Full::new(Bytes::from(serde_json::to_string(&result)?)).boxed())?;
         Ok(res)
     }
 
