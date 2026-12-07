@@ -18,33 +18,46 @@
   </script>
   <style>
     /* =========================================================================
-       LIA Local AI Design System — Shared 3-Layer Token Architecture
+       LIA Obsidian — Shared 3-Layer Token Architecture
        Layer 1: Primitives (--p-*) -> Layer 2: Semantic -> Layer 3: Component
        ========================================================================= */
     :root {
-      /* Layer 1: Primitives — Cool Slate/Graphite Neutrals */
-      --p-gray-950: #0B0C0E;
-      --p-gray-900: #111317;
-      --p-gray-850: #16181D;
-      --p-gray-800: #1E2128;
-      --p-gray-700: #2C313C;
-      --p-gray-500: #525A6A;
-      --p-gray-400: #9299A8;
-      --p-gray-300: #B4B9C4;
-      --p-gray-200: #E6E9EF;
-      --p-gray-150: #EEF0F4;
-      --p-gray-100: #F6F7F9;
-      --p-gray-50: #F3F4F6;
+      /* Layer 1: Primitives — Obsidian Dark Surfaces */
+      --p-obsidian-lowest: #0A0F14;
+      --p-obsidian-canvas: #0F1419;
+      --p-obsidian-low: #181C21;
+      --p-obsidian-container: #1C2026;
+      --p-obsidian-high: #262A30;
+      --p-obsidian-highest: #31353B;
+
+      /* Layer 1: Primitives — Light Alabaster Surfaces */
+      --p-light-lowest: #FFFFFF;
+      --p-light-canvas: #F8F9FF;
+      --p-light-low: #F0F4FC;
+      --p-light-container: #EBEEF6;
+      --p-light-high: #E5E8F0;
+      --p-light-highest: #DFE2EA;
+
+      /* Layer 1: Primitives — Ink & Warm Outlines */
+      --p-ink-dark: #DFE2EA;
+      --p-ink-dark-secondary: #CBB9AC;
+      --p-ink-dark-muted: #B5A092;
+      --p-ink-light: #181C21;
+      --p-ink-light-secondary: #554337;
+      --p-ink-light-muted: #5D4A3D;
+      --p-outline-dark: #554337;
+      --p-outline-light: #887365;
+      --p-outline-variant-light: #DCC1B1;
       --p-white: #FFFFFF;
       --p-black: #000000;
 
-      /* Layer 1: LIA Brass Accent */
-      --p-amber-400: #E5AF58;
-      --p-amber-300: #ECC072;
-      --p-amber-700: #9A6214;
-      --p-amber-800: #85520E;
-      --p-amber-hc-dark: #FFD166;
-      --p-amber-hc-light: #6E4200;
+      /* Layer 1: Hardware Amber Accent */
+      --p-amber-glow: #E8822A;
+      --p-amber-bright: #FFB783;
+      --p-amber-on-primary: #4F2500;
+      --p-amber-light-primary: #944B00;
+      --p-amber-hc-dark: #FFC896;
+      --p-amber-hc-light: #693400;
 
       /* Layer 1: Semantic Status Primitives */
       --p-green-400: #4ADE80;
@@ -52,17 +65,17 @@
       --p-green-hc-dark: #6EE7B7;
       --p-green-hc-light: #0F5132;
       --p-yellow-400: #FBBF24;
-      --p-yellow-800: #9A4A06;
+      --p-yellow-800: #8A4205;
       --p-yellow-hc-dark: #FDE047;
-      --p-yellow-hc-light: #78350F;
-      --p-red-400: #F87171;
+      --p-yellow-hc-light: #6B2E08;
+      --p-red-400: #FB7F7F;
       --p-red-700: #B91C1C;
       --p-red-hc-dark: #FCA5A5;
       --p-red-hc-light: #8B1515;
 
-      /* Layer 1: Typography (100% System / Zero CDN) */
-      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      /* Layer 1: Typography (100% Local / Zero CDN) */
+      --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, "SF Mono", Menlo, Consolas, monospace;
       --text-xs: 0.75rem;
       --text-sm: 0.8125rem;
       --text-base: 0.9375rem;
@@ -80,61 +93,63 @@
       --space-8: 32px;
 
       /* Layer 1: Radii */
-      --radius-sm: 6px;
-      --radius-md: 10px;
-      --radius-lg: 16px;
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 18px;
       --radius-pill: 9999px;
 
       /* Layer 1: Layout */
-      --topbar-height: 48px;
+      --topbar-height: 52px;
 
       /* Layer 1: Motion (Compositor-only) */
       --dur-instant: 80ms;
       --dur-fast: 140ms;
-      --dur-base: 200ms;
+      --dur-base: 240ms;
       --ease-out: cubic-bezier(0.2, 0, 0, 1);
     }
 
-    /* Layer 2: Semantic — Dark Theme (Default) */
+    /* Layer 2: Semantic — LIA Obsidian Dark Theme (Default) */
     :root,
     [data-theme="dark"] {
       color-scheme: dark;
-      --bg-canvas: var(--p-gray-950);
-      --bg-rail: var(--p-gray-900);
-      --bg-surface: var(--p-gray-850);
-      --bg-elevated: var(--p-gray-800);
-      --bg-code: #0E1014;
-      --bg-hover: rgba(255, 255, 255, 0.06);
-      --bg-active: rgba(255, 255, 255, 0.11);
-      --fg-primary: var(--p-gray-50);
-      --fg-secondary: var(--p-gray-300);
-      --fg-muted: var(--p-gray-400);
-      --accent: var(--p-amber-400);
-      --accent-text: var(--p-amber-300);
-      --accent-soft: rgba(229, 175, 88, 0.14);
+      --bg-canvas: var(--p-obsidian-canvas);
+      --bg-lowest: var(--p-obsidian-lowest);
+      --bg-rail: var(--p-obsidian-low);
+      --bg-surface: var(--p-obsidian-container);
+      --bg-elevated: var(--p-obsidian-high);
+      --bg-highest: var(--p-obsidian-highest);
+      --bg-code: var(--p-obsidian-lowest);
+      --bg-hover: rgba(223, 226, 234, 0.06);
+      --bg-active: rgba(232, 130, 42, 0.14);
+      --fg-primary: var(--p-ink-dark);
+      --fg-secondary: var(--p-ink-dark-secondary);
+      --fg-muted: var(--p-ink-dark-muted);
+      --accent: var(--p-amber-glow);
+      --accent-text: var(--p-amber-bright);
+      --accent-soft: rgba(232, 130, 42, 0.14);
       --status-success: var(--p-green-400);
       --status-success-soft: rgba(74, 222, 128, 0.14);
       --status-warning: var(--p-yellow-400);
       --status-warning-soft: rgba(251, 191, 36, 0.14);
       --status-danger: var(--p-red-400);
-      --danger-soft: rgba(248, 113, 113, 0.14);
-      --border-subtle: rgba(255, 255, 255, 0.08);
-      --border-default: rgba(255, 255, 255, 0.14);
-      --border-strong: rgba(255, 255, 255, 0.28);
-      --focus-ring: var(--p-amber-300);
-      --backdrop: rgba(0, 0, 0, 0.64);
-      --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.07);
-      --shadow-composer: 0 16px 40px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.32);
-      --shadow-popover: 0 20px 52px rgba(0, 0, 0, 0.64);
+      --danger-soft: rgba(251, 127, 127, 0.14);
+      --border-subtle: rgba(85, 67, 55, 0.35);
+      --border-default: rgba(85, 67, 55, 0.58);
+      --border-strong: rgba(255, 183, 131, 0.45);
+      --focus-ring: var(--p-amber-bright);
+      --backdrop: rgba(10, 15, 20, 0.72);
+      --specular-top: inset 0 1px 0 rgba(255, 183, 131, 0.08);
+      --shadow-composer: 0 18px 44px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.36);
+      --shadow-popover: 0 22px 54px rgba(0, 0, 0, 0.68);
       --code-kw: #93C5FD;
       --code-str: #86EFAC;
-      --code-num: #FCD34D;
-      --code-com: #9299A8;
+      --code-num: #FFB783;
+      --code-com: #B5A092;
       --code-fn: #DDD6FE;
 
       /* Layer 3: Component Tokens */
-      --btn-primary-bg: var(--p-gray-50);
-      --btn-primary-fg: var(--p-gray-950);
+      --btn-primary-bg: var(--p-amber-glow);
+      --btn-primary-fg: var(--p-amber-on-primary);
       --btn-secondary-bg: var(--bg-surface);
       --btn-secondary-fg: var(--fg-primary);
       --btn-secondary-border: var(--border-default);
@@ -151,45 +166,48 @@
       --toast-fg: var(--fg-primary);
     }
 
-    /* Layer 2: Semantic — Light Theme */
+    /* Layer 2: Semantic — LIA Obsidian Light Theme */
     [data-theme="light"] {
       color-scheme: light;
-      --bg-canvas: var(--p-gray-100);
-      --bg-rail: var(--p-gray-150);
-      --bg-surface: var(--p-white);
-      --bg-elevated: var(--p-gray-200);
-      --bg-code: #F1F3F6;
-      --bg-hover: rgba(17, 19, 24, 0.055);
-      --bg-active: rgba(17, 19, 24, 0.1);
-      --fg-primary: #111318;
-      --fg-secondary: #3F4654;
-      --fg-muted: var(--p-gray-500);
-      --accent: var(--p-amber-700);
-      --accent-text: var(--p-amber-800);
-      --accent-soft: rgba(154, 98, 20, 0.11);
+      --bg-canvas: var(--p-light-canvas);
+      --bg-lowest: var(--p-light-lowest);
+      --bg-rail: var(--p-light-low);
+      --bg-surface: var(--p-light-container);
+      --bg-elevated: var(--p-light-high);
+      --bg-highest: var(--p-light-highest);
+      --bg-code: var(--p-light-low);
+      --bg-hover: rgba(24, 28, 33, 0.055);
+      --bg-active: rgba(148, 75, 0, 0.1);
+      --fg-primary: var(--p-ink-light);
+      --fg-secondary: var(--p-ink-light-secondary);
+      --fg-muted: var(--p-ink-light-muted);
+      --accent: var(--p-amber-glow);
+      --accent-text: var(--p-amber-light-primary);
+      --accent-soft: rgba(232, 130, 42, 0.12);
       --status-success: var(--p-green-700);
       --status-success-soft: rgba(20, 108, 50, 0.1);
       --status-warning: var(--p-yellow-800);
-      --status-warning-soft: rgba(154, 74, 6, 0.11);
+      --status-warning-soft: rgba(138, 66, 5, 0.11);
       --status-danger: var(--p-red-700);
       --danger-soft: rgba(185, 28, 28, 0.09);
-      --border-subtle: rgba(17, 19, 24, 0.09);
-      --border-default: rgba(17, 19, 24, 0.16);
-      --border-strong: rgba(17, 19, 24, 0.32);
-      --focus-ring: var(--p-amber-800);
-      --backdrop: rgba(17, 19, 24, 0.36);
+      --border-subtle: var(--p-outline-variant-light);
+      --border-default: var(--p-outline-light);
+      --border-strong: var(--p-ink-light-secondary);
+      --focus-ring: var(--p-amber-light-primary);
+      --backdrop: rgba(24, 28, 33, 0.36);
       --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-      --shadow-composer: 0 12px 32px rgba(17, 19, 24, 0.08), 0 1px 3px rgba(17, 19, 24, 0.05);
-      --shadow-popover: 0 18px 44px rgba(17, 19, 24, 0.14);
+      --shadow-composer: 0 12px 32px rgba(24, 28, 33, 0.08), 0 1px 3px rgba(24, 28, 33, 0.05);
+      --shadow-popover: 0 18px 44px rgba(24, 28, 33, 0.14);
       --code-kw: #1D4ED8;
       --code-str: #15803D;
-      --code-num: #B45309;
-      --code-com: #525A6A;
+      --code-num: #944B00;
+      --code-com: #5D4A3D;
       --code-fn: #6D28D9;
 
       /* Layer 3: Component Overrides */
-      --btn-primary-bg: #111318;
-      --btn-primary-fg: #FFFFFF;
+      --btn-primary-bg: var(--p-amber-light-primary);
+      --btn-primary-fg: var(--p-white);
+      --input-bg: var(--p-light-lowest);
     }
 
     /* High-Contrast Theme Overrides (WCAG AAA >= 7:1) */
@@ -197,40 +215,49 @@
       :root,
       [data-theme="dark"] {
         --bg-canvas: #000000;
+        --bg-lowest: #000000;
         --bg-rail: #0A0A0A;
         --bg-surface: #121212;
         --bg-elevated: #1C1C1C;
+        --bg-highest: #262626;
         --fg-primary: #FFFFFF;
-        --fg-secondary: #E5E7EB;
-        --fg-muted: #D1D5DB;
+        --fg-secondary: #F0E6DE;
+        --fg-muted: #DDD0C5;
         --accent: var(--p-amber-hc-dark);
         --accent-text: var(--p-amber-hc-dark);
         --status-success: var(--p-green-hc-dark);
         --status-warning: var(--p-yellow-hc-dark);
         --status-danger: var(--p-red-hc-dark);
-        --border-subtle: rgba(255, 255, 255, 0.35);
-        --border-default: rgba(255, 255, 255, 0.6);
+        --border-subtle: rgba(255, 255, 255, 0.38);
+        --border-default: rgba(255, 255, 255, 0.65);
         --border-strong: #FFFFFF;
         --focus-ring: var(--p-amber-hc-dark);
+        --btn-primary-bg: var(--p-amber-hc-dark);
+        --btn-primary-fg: #000000;
       }
 
       [data-theme="light"] {
         --bg-canvas: #FFFFFF;
+        --bg-lowest: #FFFFFF;
         --bg-rail: #F5F5F5;
         --bg-surface: #FFFFFF;
         --bg-elevated: #EBEBEB;
+        --bg-highest: #E0E0E0;
         --fg-primary: #000000;
-        --fg-secondary: #1F2937;
-        --fg-muted: #374151;
+        --fg-secondary: #1F1814;
+        --fg-muted: #362A22;
         --accent: var(--p-amber-hc-light);
         --accent-text: var(--p-amber-hc-light);
         --status-success: var(--p-green-hc-light);
         --status-warning: var(--p-yellow-hc-light);
         --status-danger: var(--p-red-hc-light);
-        --border-subtle: rgba(0, 0, 0, 0.35);
+        --border-subtle: rgba(0, 0, 0, 0.38);
         --border-default: rgba(0, 0, 0, 0.65);
         --border-strong: #000000;
         --focus-ring: #000000;
+        --btn-primary-bg: var(--p-amber-hc-light);
+        --btn-primary-fg: #FFFFFF;
+        --input-bg: #FFFFFF;
       }
     }
 
@@ -387,11 +414,11 @@
       overflow: hidden;
     }
 
-    /* Whisper-Quiet 48px Topbar */
+    /* Unified LIA Obsidian App Shell Header */
     .topbar {
-      display: flex;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
       align-items: center;
-      justify-content: space-between;
       gap: var(--space-3);
       height: var(--topbar-height);
       min-height: var(--topbar-height);
@@ -402,11 +429,20 @@
     }
 
     .topbar-left,
+    .topbar-center,
     .topbar-right {
       display: flex;
       align-items: center;
       gap: var(--space-2);
       min-width: 0;
+    }
+
+    .topbar-center {
+      justify-content: center;
+    }
+
+    .topbar-right {
+      justify-content: flex-end;
     }
 
     .brand {
@@ -419,36 +455,26 @@
       font-weight: 600;
       letter-spacing: -0.02em;
       white-space: nowrap;
+      padding: 4px 6px;
+      border-radius: var(--radius-pill);
     }
 
-    .brand-mark {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 24px;
-      height: 24px;
-      flex-shrink: 0;
-    }
-
-    .brand-mark svg {
-      width: 20px;
-      height: 20px;
-    }
-
-    .topbar-divider {
-      width: 1px;
-      height: 16px;
-      background-color: var(--border-subtle);
+    .brand-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: var(--radius-pill);
+      background-color: var(--accent);
+      box-shadow: 0 0 10px rgba(232, 130, 42, 0.55);
       flex-shrink: 0;
     }
 
     .segmented {
       display: inline-flex;
       align-items: center;
-      padding: 2px;
-      background-color: var(--bg-canvas);
+      padding: 3px;
+      background-color: var(--bg-surface);
       border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-sm);
+      border-radius: var(--radius-pill);
       gap: 2px;
     }
 
@@ -457,8 +483,8 @@
       align-items: center;
       justify-content: center;
       min-height: 28px;
-      padding: 0 10px;
-      border-radius: 4px;
+      padding: 0 14px;
+      border-radius: var(--radius-pill);
       font-size: var(--text-xs);
       font-weight: 500;
       color: var(--fg-secondary);
@@ -476,6 +502,37 @@
       background-color: var(--bg-elevated);
       color: var(--fg-primary);
       box-shadow: var(--specular-top);
+    }
+
+    .new-session-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 0 12px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-default);
+      background-color: var(--bg-surface);
+      color: var(--fg-primary);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      text-decoration: none;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+    }
+
+    .new-session-pill:hover {
+      background-color: var(--bg-elevated);
+      border-color: var(--border-strong);
+    }
+
+    .new-session-plus {
+      color: var(--accent-text);
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 0.95rem;
+      line-height: 1;
     }
 
     .col-switcher-wrap {
@@ -510,9 +567,11 @@
       min-height: 32px;
       width: 32px;
       height: 32px;
-      border-radius: var(--radius-sm);
-      border: 1px solid transparent;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-surface);
       color: var(--fg-secondary);
+      text-decoration: none;
       transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
       flex-shrink: 0;
     }
@@ -1421,25 +1480,33 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="topbar-left">
+        <a href="/playground" class="icon-btn" aria-label="Back to Playground" title="Back to Playground">
+          <svg fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="3" width="7" height="7" rx="1.5" />
+            <rect x="3" y="14" width="7" height="7" rx="1.5" />
+            <rect x="14" y="14" width="7" height="7" rx="1.5" />
+          </svg>
+        </a>
         <a href="/arena?num=2" class="brand" aria-label="LIA Local AI Arena">
-          <span class="brand-mark" aria-hidden="true">
-            <svg fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24">
-              <path d="M12 3.5 3.5 8 12 12.5 20.5 8 12 3.5Z" />
-              <path d="M3.5 12.5 12 17l8.5-4.5" />
-              <path d="M3.5 17 12 21.5 20.5 17" />
-              <circle cx="19" cy="5" r="2" fill="var(--accent)" stroke="none" />
-            </svg>
-          </span>
+          <span class="brand-dot" aria-hidden="true"></span>
           <span class="brand-name">LIA Local AI</span>
         </a>
-        <span class="topbar-divider" aria-hidden="true"></span>
-        <nav class="segmented" aria-label="Workspace mode">
-          <a href="/playground" class="segmented-item">Playground</a>
-          <a href="/arena?num=2" class="segmented-item active" aria-current="page">Arena</a>
+      </div>
+
+      <div class="topbar-center">
+        <nav class="segmented" role="tablist" aria-label="Workspace mode">
+          <a href="/playground" role="tab" aria-selected="false" class="segmented-item">Playground</a>
+          <a href="/arena?num=2" role="tab" aria-selected="true" aria-current="page" class="segmented-item active">Arena</a>
         </nav>
       </div>
 
       <div class="topbar-right">
+        <a href="/playground" class="new-session-pill" aria-label="New session in Playground" title="New session in Playground">
+          <span class="new-session-plus" aria-hidden="true">+</span>
+          <span>New session</span>
+        </a>
+
         <div class="col-switcher-wrap">
           <span class="col-switcher-label">Columns</span>
           <div id="col-switcher" class="segmented" role="group" aria-label="Number of comparison columns">
