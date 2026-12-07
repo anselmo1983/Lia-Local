@@ -1,6 +1,6 @@
 # LIA Local AI — GitOps Governance, Branch Strategy & S06 Traceability
 
-> **Canonical Branch:** `main` | **Protected Production Baseline:** `0.30.0-lia.6b86436` (`6b864361ec8ce12b7f5ad083c9a2afbe3dcb93d2`)
+> **Canonical Branch:** `main` | **Production Release Baseline:** `0.30.0-lia.9d74ad2` (`9d74ad26d880f70d02b7a35131377f8acdf1f4fc`, tag `lia-v0.30.0-s05.1`) | **Prior Protected Baseline:** `0.30.0-lia.6b86436` (`6b864361ec8ce12b7f5ad083c9a2afbe3dcb93d2`)
 
 ## 1. Permanent Git Governance Policy
 1. **`main` is the single canonical source of truth** for production releases. No production deployment may originate from an informal or unmerged feature branch.
@@ -38,7 +38,14 @@
 | #1 | feat: LIA Local AI F2 workbench redesign & automatic Web UI lifecycle | `lia/web-ui-lifecycle` | `403da24` | `ALREADY_CONSOLIDATED` (merged in `f6b1301`) |
 | #2 | feat: F3.1 lifecycle hardening & native lia-local-ai-core distribution | `lia/native-distribution` | `39d3776` | `ALREADY_CONSOLIDATED` (merged in `30d69dc`) |
 | #3 | feat(ui): Obsidian Studio (Apple Pro x Linear) redesign | `lia/obsidian-studio-ui` | `110a1cb` | `ALREADY_CONSOLIDATED` (merged in `14128c8`) |
-| #4 | feat(memory): LIA Local AI Cognitive Federation & Hardened Sessions (M9 RC) | `lia/cognitive-federation-m9` | `6d0a84d` | Consolidated via S06 Integrating PR (exact commit ancestry preserved, including `6b86436`) |
+| #4 | feat(memory): LIA Local AI Cognitive Federation & Hardened Sessions (M9 RC) | `lia/cognitive-federation-m9` | `6d0a84d` | `MERGED` into `main` (exact commit ancestry preserved, including `6b86436`) |
+| #5 | chore(s06): consolidate LIA Local AI into canonical main (M9/F10 + LIA Obsidian UI + GitOps docs) | `lia/s06-main-consolidation` | `f546498` | `MERGED` into `main` (`f546498e98035644e2f002d1aabd8b9d2d4253e6`) |
+| #6 | fix(s05.1): production functional recovery — session persistence, cognitive modes & federation | `fix/s05-1-functional-recovery` | `4b012d2` | `MERGED` into `main` (`9d74ad26d880f70d02b7a35131377f8acdf1f4fc`); remote & local branches cleaned |
+
+### S06.1 Final Branch & Tag State
+- **Active branches:** `main` only (both local and `origin/main`; zero unmerged or stale branches).
+- **Recovery tags:** `lia-v0.30.0-s05.1` -> `9d74ad26d880f70d02b7a35131377f8acdf1f4fc` (pushed to `origin`).
+- **Git-independent host rollback backups:** 5 verified snapshots in `~/.local/state/lia-local-ai/backups/` (latest pre-`9d74ad2` backup: `20261207T140313-392801`).
 
 ## 3. Recovery by SHA Procedure
 
