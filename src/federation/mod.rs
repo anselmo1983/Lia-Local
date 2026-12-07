@@ -3403,8 +3403,14 @@ while True:
         let py_path = dir.join("mock_mcp.py");
         fs::write(&py_path, script).unwrap();
 
+        #[cfg(windows)]
+        let py_bin = "python";
+        #[cfg(not(windows))]
+        let py_bin = "python3";
+        let py_script_arg = py_path.to_string_lossy().replace('\\', "/");
+
         let mcp = McpHubClient::new(
-            Some(format!("python3 -u {}", py_path.display())),
+            Some(format!("{py_bin} -u \"{py_script_arg}\"")),
             None,
             None,
             "http://127.0.0.1:19999",
