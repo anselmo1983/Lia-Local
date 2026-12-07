@@ -20,7 +20,7 @@ LIA Local AI **never** re-implements external LIA OS authorities internally. All
 
 ## 2. Protected Capability Registry (S01–S06)
 
-All capabilities below are verified in code and automated tests (`56` Rust unit tests + `17` Python lifecycle/security tests + `S04_PERF_GATE` + Chromium E2E acceptance):
+All capabilities below are verified in code and automated tests (`57` Rust unit tests + `17` Python lifecycle/security tests + `S04_PERF_GATE` + Chromium E2E + R01–R15 physical GPU/RAM acceptance):
 
 | Capability ID | Domain | Source Commit / PR | Implementation Path | Automated Verification |
 |---|---|---|---|---|
@@ -76,13 +76,20 @@ All capabilities below are verified in code and automated tests (`56` Rust unit 
 
 ### 5.3 Federation Discovery vs Execution & Resource Controller Boundary
 - **Authority States:** `/v1/federation/status` reports per-authority states (`NOT_CONFIGURED`, `NOT_CHECKED`, `CONNECTING`, `ONLINE`, `DEGRADED`, `OFFLINE`, `UNAUTHORIZED`, `LOCAL_ONLY`) for CT112, CT113, CT114, CT201, CT202, and CT220.
-- **Proven Execution Evidence (S06.1):**
-  - `CT112`: Discovery (`27` PROVEN capabilities, `5` skills) + Execution (`lia_core_health` -> `HTTP 200`, `70 ms`).
+- **Proven Execution Evidence (S06.1 / S06.2):**
+  - `CT112`: Discovery (`27` PROVEN capabilities, `5` skills) + Execution (`lia_core_health` -> `HTTP 200`, `68–70 ms`). `/agent/decision/systemone_v1` returns `HTTP 403 local_only` under canonical CT112 policy (`SYSTEMONE_SECURITY=PASS`, `SYSTEMONE_REAL_AUTHORIZED_EXECUTION=HOLD_POLICY`).
   - `CT220 MCP Hub`: Discovery (`149` tools, `32` read-only safe) + Safe Execution (`approval_list` -> `HTTP 200`) + Fail-Closed Guard (non-read-only tool -> `HTTP 428 APPROVAL_REQUIRED`).
-  - `CT201 Hermes`: Health (`hermes-agent 0.23.6`) + Runs Execution (`POST /v1/capabilities/jobs/submit` -> `HTTP 200`, `31 ms`; `GET /v1/capabilities/jobs/<id>` -> `HTTP 200`, `8 ms`).
-- **Resource Controller & Fabric Governance Boundary:**
-  - `Studio Mode` (`STUDIO_RESERVED`) blocks local inference (`HTTP 503 GPU_STUDIO_RESERVED`) and prevents model autoload; `Resume AI` (`AVAILABLE`) readmits inference; external GPU workloads are preserved with zero GPU resets.
-  - **Known Host Fabric Constraint:** On hosts managed by `lia-model-gateway.service` (Unified Runtime Fabric), explicit `llama-server` VRAM unloading is governed exclusively by Fabric (`keep_alive is governed by Fabric` — explicit unload is not delegated to external consumers). Physical VRAM release of Fabric-owned `llama-server` processes requires a delegated unload contract in `lia-model-gateway.service`.
+  - `CT201 Hermes`: Health (`hermes-agent 0.23.6`) + Full Runs Lifecycle (`POST /v1/capabilities/jobs/submit` `run_59060cd7727e4e98a727b3f03207f981` -> `status=started` -> polled to terminal `status=completed`, `25,048` tokens, output redacted via `redact_secrets`).
+- **Canonical Resource Authority (`lia-fabric-resources/1`, S06.2):**
+  - `lia-model-gateway.service` (Unified Runtime Fabric, `/srv/lia-ai/benchmarks/unified-runtime-integration/fabric-production-OGvSaQ/resource_contract.py`) is the single canonical authority for GPU/RAM residency, unloading, and Studio reservations across LIA Local, LIA Studio, Hermes, and all gateway clients.
+  - Endpoints (Bearer-authenticated via `~/.config/lia/llama-api-key`): `GET /v1/resources`, `POST /v1/resources/release`, `POST /v1/resources/reserve`, `POST /v1/resources/resume`.
+  - Every unload separates `REQUEST_ACCEPTED` → `UNLOAD_EXECUTED` → `RESOURCE_RELEASE_VERIFIED` with physical VRAM/RAM observation; active streams return `HTTP 409 BUSY (ACTIVE_REQUEST)` and never report `unloaded`.
+  - **S06.1 False-Positive Postmortem & Prevention:** Prior to S06.2, `src/resources/mod.rs::unload_llama()` ran `systemctl --user stop lia-local-llm.service` (which exited `0` as a no-op while Fabric's child `llama-server` held 9.6 GiB VRAM) and falsely reported `llama.cpp: unloaded`. Fixed permanently by delegating all resource operations in `src/resources/mod.rs` to Fabric `lia-fabric-resources/1` (`test_fabric_resource_delegation_contract`) and verifying `llama.cpp` `/health` offline in standalone fallback mode.
+  - **Physical Verification Evidence (S06.2, RTX 5060 Ti):**
+    - `R01` Ollama (`Dolphin3.0-Llama3.1-8B-GGUF:Q4_K_M`): `6114 -> 925 MiB` (**5,189 MiB VRAM**, **257 MiB RAM** released).
+    - `R02` llama.cpp (`hermes4-local`): `10586 -> 917 MiB` (**9,669 MiB VRAM**, **842 MiB RAM** released).
+    - `R03` PolyStrata (`qwen36-35b-poly-q2`): `13510 -> 918 MiB` (**12,592 MiB VRAM**, **862 MiB RAM** released).
+    - `R05–R15`: Global `FABRIC_STUDIO_RESERVED` (`HTTP 503`) across external/direct clients, `RESERVATION_OWNERSHIP_MISMATCH` (`HTTP 409`), `Resume AI` with `model_loaded: false`, `BUSY` (`HTTP 409`) during active stream, concurrent & idempotent releases, external GPU process preservation, and LIA Studio `fabric_health() == IDLE` consistency.
 
 ## 6. Operational Runbook, Troubleshooting & ADRs
 
@@ -104,6 +111,7 @@ See [`docs/LIA_F3_1_RELEASE_ENGINEERING.md`](LIA_F3_1_RELEASE_ENGINEERING.md) an
 - **ADR-002 (Atomic YAML Sessions + Optimistic Locking):** Reuse native `aichat` YAML session format with `tmp+rename` atomic writes, `SessionFileLock`, and `ETag`/`409` concurrency rather than introducing a separate database, preserving CLI ↔ Web parity.
 - **ADR-003 (Scoped Meta-Tag Token Injection):** Replace only `content="__LIA_SESSION_TOKEN__"` via `replacen(..., 1)` so JS guards in the same HTML template can never be corrupted.
 - **ADR-004 (F10.3 Lazy Discovery & Fast Path Isolation):** Keep startup free of eager federation/GPU/MCP calls and never block local inference on PVE availability.
+- **ADR-005 (Single Canonical Resource Authority via Fabric `lia-fabric-resources/1`):** Delegate all GPU/RAM unload, Studio Mode reservation, and Resume AI calls from LIA Local to `lia-model-gateway.service` instead of running a second competing controller, guaranteeing global isolation across LIA Local, LIA Studio, Hermes, and external clients with physical VRAM/RAM verification.
 
 ## 7. Upstream Compatibility (`sigoden/aichat`)
 - **Merge-Base:** `82976d349ad97ac9aae0655ad631dace5e2a6385` (`v0.30.0`).

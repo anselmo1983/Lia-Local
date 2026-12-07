@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 pub const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
 pub const DEFAULT_POLYSTRATA_URL: &str = "http://127.0.0.1:18090";
 pub const DEFAULT_LLAMA_URL: &str = "http://127.0.0.1:18085";
+pub const DEFAULT_GATEWAY_URL: &str = "http://192.168.18.250:11440";
 
 const TELEMETRY_PROBE_TIMEOUT_MS: u64 = 300;
 
@@ -52,6 +53,8 @@ pub struct ReservationInfo {
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
     pub reserved_at: String,
 }
 
@@ -114,6 +117,14 @@ pub struct ResourceStatusSnapshot {
     pub telemetry: TelemetrySnapshot,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconciliation_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fabric_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,10 +132,25 @@ pub struct RuntimeEndpoints {
     pub ollama_url: String,
     pub polystrata_url: String,
     pub llama_url: String,
+    pub gateway_url: Option<String>,
+    pub gateway_api_key: Option<String>,
 }
 
 impl Default for RuntimeEndpoints {
     fn default() -> Self {
+        let gateway_api_key = std::env::var("LIA_API_KEY")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let gateway_url = std::env::var("LIA_GATEWAY_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                if gateway_api_key.is_some() {
+                    Some(DEFAULT_GATEWAY_URL.to_string())
+                } else {
+                    None
+                }
+            });
         Self {
             ollama_url: std::env::var("LIA_OLLAMA_URL")
                 .ok()
@@ -138,6 +164,8 @@ impl Default for RuntimeEndpoints {
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_LLAMA_URL.to_string()),
+            gateway_url,
+            gateway_api_key,
         }
     }
 }
@@ -150,6 +178,8 @@ struct InnerState {
     last_reclaimed_vram_mib: i64,
     last_reclaimed_ram_mib: i64,
     last_results: Vec<RuntimeActionResult>,
+    last_operation_outcome: Option<String>,
+    last_operation_reason: Option<String>,
     events: Vec<ResourceEvent>,
     last_activity: Instant,
     last_state_mtime: Option<SystemTime>,
@@ -209,6 +239,8 @@ impl ResourceController {
                 last_reclaimed_vram_mib: reclaimed_vram,
                 last_reclaimed_ram_mib: reclaimed_ram,
                 last_results,
+                last_operation_outcome: None,
+                last_operation_reason: None,
                 events: vec![initial_event],
                 last_activity: Instant::now(),
                 last_state_mtime,
@@ -351,8 +383,158 @@ impl ResourceController {
         self.inner.lock().events.clone()
     }
 
+    fn fabric_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Option<reqwest::RequestBuilder> {
+        let base = self.endpoints.gateway_url.as_deref()?.trim_end_matches('/');
+        let url = format!("{base}{path}");
+        let mut req = self.http().request(method, &url);
+        if let Some(key) = self.endpoints.gateway_api_key.as_deref() {
+            req = req.bearer_auth(key);
+        }
+        Some(req)
+    }
+
+    async fn fabric_status_snapshot(&self) -> Option<ResourceStatusSnapshot> {
+        let req = self.fabric_request(reqwest::Method::GET, "/v1/resources")?;
+        let resp = match req.timeout(Duration::from_secs(3)).send().await {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                let mut guard = self.inner.lock();
+                guard.last_operation_outcome = Some("GATEWAY_ERROR".into());
+                guard.last_operation_reason = Some(format!(
+                    "Fabric GET /v1/resources returned HTTP {}",
+                    r.status()
+                ));
+                return None;
+            }
+            Err(err) => {
+                let mut guard = self.inner.lock();
+                guard.last_operation_outcome = Some("GATEWAY_UNAVAILABLE".into());
+                guard.last_operation_reason = Some(format!("Fabric gateway unreachable: {err}"));
+                return None;
+            }
+        };
+        let doc: Value = resp.json().await.ok()?;
+        let fabric_state = doc["gateway"]["state"]
+            .as_str()
+            .unwrap_or("UNKNOWN")
+            .to_string();
+        let active_req = doc["gateway"]["active_request"].as_bool().unwrap_or(false);
+        let res_active = doc["reservation"]["active"].as_bool().unwrap_or(false);
+        let mapped_state = if res_active {
+            ResourceState::StudioReserved
+        } else if fabric_state == "HOLD" {
+            ResourceState::Error
+        } else if active_req {
+            ResourceState::InferenceActive
+        } else {
+            ResourceState::Available
+        };
+
+        let mut resident_models = Vec::new();
+        if let Some(runtimes) = doc["runtimes"].as_object() {
+            for (rt_name, rt_val) in runtimes {
+                if rt_val["residency"].as_str() == Some("RESIDENT") {
+                    let model = rt_val["model"].as_str().unwrap_or("active").to_string();
+                    let size_mib = rt_val["vram_mib"].as_u64();
+                    resident_models.push(ResidentModelInfo {
+                        runtime: rt_name.clone(),
+                        model,
+                        size_mib,
+                    });
+                }
+            }
+        }
+
+        let phys = &doc["physical"];
+        let gpu_name = read_gpu_name_quick();
+        let telemetry = TelemetrySnapshot {
+            gpu_name,
+            vram_total_mib: phys["vram_total_mib"].as_u64(),
+            vram_used_mib: phys["vram_used_mib"].as_u64(),
+            vram_free_mib: phys["vram_free_mib"].as_u64(),
+            gpu_util_pct: phys["gpu_util_pct"].as_u64(),
+            ram_total_mib: phys["ram_total_mib"].as_u64().unwrap_or(0),
+            ram_available_mib: phys["ram_available_mib"].as_u64().unwrap_or(0),
+            inference_pss_mib: doc["managed"]["ram_mib"].as_u64().unwrap_or(0),
+            resident_models,
+            measured_at: doc["sampled_at"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
+        };
+
+        let mut guard = self.inner.lock();
+        if res_active {
+            let owner = doc["reservation"]["owner"]
+                .as_str()
+                .unwrap_or("lia-studio")
+                .to_string();
+            let reason = doc["reservation"]["reason"]
+                .as_str()
+                .unwrap_or("studio_mode")
+                .to_string();
+            let job_id = doc["reservation"]["job_id"].as_str().map(|s| s.to_string());
+            let reserved_at = doc["reservation"]["reserved_at"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+            let existing_lease = guard.reservation.as_ref().and_then(|r| r.lease_id.clone());
+            guard.reservation = Some(ReservationInfo {
+                owner,
+                reason,
+                job_id,
+                lease_id: existing_lease,
+                reserved_at,
+            });
+        } else {
+            guard.reservation = None;
+        }
+        guard.state = mapped_state;
+        if guard.last_operation_outcome.as_deref() == Some("GATEWAY_UNAVAILABLE") {
+            guard.last_operation_outcome = None;
+            guard.last_operation_reason = None;
+        }
+        let authority = doc["authority"]
+            .as_str()
+            .unwrap_or("lia-local-fabric")
+            .to_string();
+        let active_requests = if active_req {
+            guard.active_requests.max(1)
+        } else {
+            guard.active_requests
+        };
+        Some(ResourceStatusSnapshot {
+            state: guard.state,
+            active_requests,
+            reservation: guard.reservation.clone(),
+            idle_unload_seconds: doc["gateway"]["idle_seconds"]
+                .as_u64()
+                .or(guard.idle_unload_seconds),
+            last_reclaimed_vram_mib: guard.last_reclaimed_vram_mib,
+            last_reclaimed_ram_mib: guard.last_reclaimed_ram_mib,
+            last_results: guard.last_results.clone(),
+            telemetry,
+            reconciliation_warning: doc["gateway"]["hold_reason"]
+                .as_str()
+                .map(|r| format!("FABRIC_HOLD: {r}")),
+            authority: Some(authority),
+            fabric_state: Some(fabric_state),
+            operation_outcome: guard.last_operation_outcome.clone(),
+            operation_reason: guard.last_operation_reason.clone(),
+        })
+    }
+
     pub async fn status(&self) -> ResourceStatusSnapshot {
         self.reload_state_if_disk_newer();
+        if self.endpoints.gateway_url.is_some() {
+            if let Some(snap) = self.fabric_status_snapshot().await {
+                return snap;
+            }
+        }
         let telemetry = self.collect_telemetry().await;
         let active_gpu_pids = read_active_ai_gpu_pids();
         let guard = self.inner.lock();
@@ -361,6 +543,11 @@ impl ResourceController {
             &telemetry.resident_models,
             &active_gpu_pids,
         );
+        let authority = if self.endpoints.gateway_url.is_some() {
+            Some("lia-local-fabric (unreachable)".into())
+        } else {
+            Some("lia-local-standalone".into())
+        };
         ResourceStatusSnapshot {
             state: guard.state,
             active_requests: guard.active_requests,
@@ -371,10 +558,138 @@ impl ResourceController {
             last_results: guard.last_results.clone(),
             telemetry,
             reconciliation_warning,
+            authority,
+            fabric_state: None,
+            operation_outcome: guard.last_operation_outcome.clone(),
+            operation_reason: guard.last_operation_reason.clone(),
         }
     }
 
     pub async fn release_resources(&self, drain_timeout_ms: u64) -> Result<ResourceStatusSnapshot> {
+        if let Some(req) = self.fabric_request(reqwest::Method::POST, "/v1/resources/release") {
+            let wait_seconds = (drain_timeout_ms.min(30_000) as f64) / 1000.0;
+            let resp = req
+                .timeout(Duration::from_secs(50))
+                .json(&json!({ "wait_seconds": wait_seconds }))
+                .send()
+                .await
+                .map_err(|err| {
+                    let mut guard = self.inner.lock();
+                    guard.last_operation_outcome = Some("GATEWAY_UNAVAILABLE".into());
+                    guard.last_operation_reason =
+                        Some(format!("Fabric gateway unreachable: {err}"));
+                    anyhow!("GATEWAY_UNAVAILABLE: cannot reach lia-model-gateway Fabric ({err})")
+                })?;
+            let status_code = resp.status();
+            let doc: Value = resp
+                .json()
+                .await
+                .context("Invalid JSON from Fabric POST /v1/resources/release")?;
+            let outcome = doc["outcome"].as_str().unwrap_or("UNKNOWN").to_string();
+            let reason = doc["reason"]
+                .as_str()
+                .or_else(|| doc["note"].as_str())
+                .unwrap_or("")
+                .to_string();
+
+            if !status_code.is_success() || outcome != "RESOURCE_RELEASE_VERIFIED" {
+                let mut guard = self.inner.lock();
+                guard.last_operation_outcome = Some(outcome.clone());
+                guard.last_operation_reason = if reason.is_empty() {
+                    None
+                } else {
+                    Some(reason.clone())
+                };
+                guard.last_results = vec![RuntimeActionResult {
+                    runtime: "lia-local-fabric".into(),
+                    status: outcome.to_lowercase(),
+                    models_unloaded: vec![],
+                    detail: format!("{outcome}: {reason}"),
+                }];
+                push_event(
+                    &mut guard,
+                    "fabric_release_refused",
+                    format!(
+                        "http={} outcome={outcome} reason={reason}",
+                        status_code.as_u16()
+                    ),
+                );
+                let _ = self.persist_locked(&mut guard);
+                bail!("{outcome}: {reason}");
+            }
+
+            let released_obj = &doc["released"];
+            let unloaded_runtime = released_obj["runtime"].as_str();
+            let unloaded_model = released_obj["model"].as_str();
+            let phys_before = doc["physical"]["before"]["vram_used_mib"].as_i64();
+            let phys_after = doc["physical"]["after"]["vram_used_mib"].as_i64();
+            let reclaimed_vram = released_obj["vram_mib"]
+                .as_i64()
+                .or_else(|| match (phys_before, phys_after) {
+                    (Some(b), Some(a)) => Some((b - a).max(0)),
+                    _ => None,
+                })
+                .unwrap_or(0)
+                .max(0);
+            let ram_before = doc["physical"]["before"]["ram_available_mib"].as_i64();
+            let ram_after = doc["physical"]["after"]["ram_available_mib"].as_i64();
+            let reclaimed_ram = released_obj["ram_mib"]
+                .as_i64()
+                .or_else(|| match (ram_before, ram_after) {
+                    (Some(b), Some(a)) => Some((a - b).max(0)),
+                    _ => None,
+                })
+                .unwrap_or(0)
+                .max(0);
+
+            let mut results = Vec::new();
+            for rt in ["ollama", "polystrata", "llama.cpp"] {
+                if unloaded_runtime == Some(rt) {
+                    results.push(RuntimeActionResult {
+                        runtime: rt.into(),
+                        status: "unloaded".into(),
+                        models_unloaded: unloaded_model.map(|m| vec![m.into()]).unwrap_or_default(),
+                        detail: format!(
+                            "RESOURCE_RELEASE_VERIFIED via Fabric (reclaimed {} MiB VRAM, {} MiB RAM)",
+                            reclaimed_vram, reclaimed_ram
+                        ),
+                    });
+                } else {
+                    results.push(RuntimeActionResult {
+                        runtime: rt.into(),
+                        status: "already_idle".into(),
+                        models_unloaded: vec![],
+                        detail: "Idle under Fabric authority".into(),
+                    });
+                }
+            }
+
+            {
+                let mut guard = self.inner.lock();
+                guard.last_reclaimed_vram_mib = reclaimed_vram;
+                guard.last_reclaimed_ram_mib = reclaimed_ram;
+                guard.last_results = results;
+                guard.last_operation_outcome = Some(outcome.clone());
+                guard.last_operation_reason = if reason.is_empty() {
+                    None
+                } else {
+                    Some(reason)
+                };
+                if guard.reservation.is_none() {
+                    guard.state = ResourceState::Released;
+                }
+                push_event(
+                    &mut guard,
+                    "release_completed",
+                    format!(
+                        "authority=lia-local-fabric outcome={outcome} reclaimed_vram_mib={reclaimed_vram} reclaimed_ram_mib={reclaimed_ram}"
+                    ),
+                );
+                let _ = self.persist_locked(&mut guard);
+            }
+            return Ok(self.status().await);
+        }
+
         let before = self.collect_telemetry().await;
 
         {
@@ -481,8 +796,81 @@ impl ResourceController {
                 reason.trim().to_string()
             },
             job_id: job_id.filter(|v| !v.trim().is_empty()),
+            lease_id: None,
             reserved_at: chrono::Utc::now().to_rfc3339(),
         };
+
+        if let Some(req) = self.fabric_request(reqwest::Method::POST, "/v1/resources/reserve") {
+            let mut body = json!({
+                "owner": reservation.owner,
+                "reason": reservation.reason,
+                "drain_timeout_ms": drain_timeout_ms.min(30_000),
+            });
+            if let Some(ref jid) = reservation.job_id {
+                body["job_id"] = json!(jid);
+            }
+            let resp = req
+                .timeout(Duration::from_secs(50))
+                .json(&body)
+                .send()
+                .await
+                .map_err(|err| {
+                    let mut guard = self.inner.lock();
+                    guard.last_operation_outcome = Some("GATEWAY_UNAVAILABLE".into());
+                    guard.last_operation_reason =
+                        Some(format!("Fabric gateway unreachable: {err}"));
+                    anyhow!("GATEWAY_UNAVAILABLE: cannot reach lia-model-gateway Fabric ({err})")
+                })?;
+            let status_code = resp.status();
+            let doc: Value = resp
+                .json()
+                .await
+                .context("Invalid JSON from Fabric POST /v1/resources/reserve")?;
+            let outcome = doc["outcome"].as_str().unwrap_or("UNKNOWN").to_string();
+            let reason_str = doc["reason"].as_str().unwrap_or("").to_string();
+            if !status_code.is_success() || outcome != "STUDIO_RESERVED" {
+                let mut guard = self.inner.lock();
+                guard.last_operation_outcome = Some(outcome.clone());
+                guard.last_operation_reason = if reason_str.is_empty() {
+                    None
+                } else {
+                    Some(reason_str.clone())
+                };
+                push_event(
+                    &mut guard,
+                    "studio_reserve_refused",
+                    format!(
+                        "http={} outcome={outcome} reason={reason_str}",
+                        status_code.as_u16()
+                    ),
+                );
+                let _ = self.persist_locked(&mut guard);
+                bail!("{outcome}: {reason_str}");
+            }
+            let lease_id = doc["lease_id"].as_str().map(|s| s.to_string());
+            let mut saved_res = reservation;
+            saved_res.lease_id = lease_id;
+            let reclaimed_vram = doc["released"]["vram_mib"].as_i64().unwrap_or(0).max(0);
+            let reclaimed_ram = doc["released"]["ram_mib"].as_i64().unwrap_or(0).max(0);
+            {
+                let mut guard = self.inner.lock();
+                guard.reservation = Some(saved_res);
+                guard.state = ResourceState::StudioReserved;
+                guard.last_reclaimed_vram_mib = reclaimed_vram;
+                guard.last_reclaimed_ram_mib = reclaimed_ram;
+                guard.last_operation_outcome = Some(outcome);
+                guard.last_operation_reason = None;
+                push_event(
+                    &mut guard,
+                    "studio_reserved",
+                    format!(
+                        "GPU globally reserved via Fabric (reclaimed_vram_mib={reclaimed_vram})"
+                    ),
+                );
+                let _ = self.persist_locked(&mut guard);
+            }
+            return Ok(self.status().await);
+        }
 
         {
             let mut guard = self.inner.lock();
@@ -515,6 +903,67 @@ impl ResourceController {
     }
 
     pub async fn resume_ai(&self) -> Result<ResourceStatusSnapshot> {
+        if let Some(req) = self.fabric_request(reqwest::Method::POST, "/v1/resources/resume") {
+            let (owner, lease_id) = {
+                let guard = self.inner.lock();
+                (
+                    guard.reservation.as_ref().map(|r| r.owner.clone()),
+                    guard.reservation.as_ref().and_then(|r| r.lease_id.clone()),
+                )
+            };
+            let mut body = json!({});
+            if let Some(o) = owner {
+                body["owner"] = json!(o);
+            }
+            if let Some(l) = lease_id {
+                body["lease_id"] = json!(l);
+            }
+            let resp = req
+                .timeout(Duration::from_secs(20))
+                .json(&body)
+                .send()
+                .await
+                .map_err(|err| {
+                    let mut guard = self.inner.lock();
+                    guard.last_operation_outcome = Some("GATEWAY_UNAVAILABLE".into());
+                    guard.last_operation_reason =
+                        Some(format!("Fabric gateway unreachable: {err}"));
+                    anyhow!("GATEWAY_UNAVAILABLE: cannot reach lia-model-gateway Fabric ({err})")
+                })?;
+            let status_code = resp.status();
+            let doc: Value = resp
+                .json()
+                .await
+                .context("Invalid JSON from Fabric POST /v1/resources/resume")?;
+            let outcome = doc["outcome"].as_str().unwrap_or("UNKNOWN").to_string();
+            let reason_str = doc["reason"].as_str().unwrap_or("").to_string();
+            if !status_code.is_success() {
+                let mut guard = self.inner.lock();
+                guard.last_operation_outcome = Some(outcome.clone());
+                guard.last_operation_reason = if reason_str.is_empty() {
+                    None
+                } else {
+                    Some(reason_str.clone())
+                };
+                bail!("{outcome}: {reason_str}");
+            }
+            {
+                let mut guard = self.inner.lock();
+                guard.reservation = None;
+                guard.last_activity = Instant::now();
+                guard.state = ResourceState::Available;
+                guard.last_operation_outcome = Some(outcome);
+                guard.last_operation_reason = None;
+                push_event(
+                    &mut guard,
+                    "ai_resumed",
+                    "Studio reservation cleared via Fabric; local AI readmitted (no autoload)",
+                );
+                let _ = self.persist_locked(&mut guard);
+            }
+            return Ok(self.status().await);
+        }
+
         {
             let mut guard = self.inner.lock();
             guard.reservation = None;
@@ -722,12 +1171,33 @@ impl ResourceController {
             .args(["--user", "stop", "lia-local-llm.service"])
             .status()
         {
-            Ok(st) if st.success() => RuntimeActionResult {
-                runtime: "llama.cpp".into(),
-                status: "unloaded".into(),
-                models_unloaded: vec!["lia-local-llm.service".into()],
-                detail: "Stopped managed unit lia-local-llm.service".into(),
-            },
+            Ok(st) if st.success() => {
+                // Physical verification: never claim "unloaded" if llama.cpp still responds!
+                let still_alive = self
+                    .http()
+                    .get(&health_url)
+                    .timeout(Duration::from_millis(TELEMETRY_PROBE_TIMEOUT_MS))
+                    .send()
+                    .await
+                    .map(|r| r.status().is_success())
+                    .unwrap_or(false);
+                if still_alive {
+                    RuntimeActionResult {
+                        runtime: "llama.cpp".into(),
+                        status: "error".into(),
+                        models_unloaded: vec![],
+                        detail: "UNLOAD_UNVERIFIED: llama.cpp still responding after stop (governed by lia-model-gateway Fabric)".into(),
+                    }
+                } else {
+                    RuntimeActionResult {
+                        runtime: "llama.cpp".into(),
+                        status: "unloaded".into(),
+                        models_unloaded: vec!["lia-local-llm.service".into()],
+                        detail: "Stopped managed unit lia-local-llm.service (verified offline)"
+                            .into(),
+                    }
+                }
+            }
             Ok(st) => RuntimeActionResult {
                 runtime: "llama.cpp".into(),
                 status: "error".into(),
@@ -1188,6 +1658,22 @@ fn read_inference_pss_mib() -> u64 {
     total_kb / 1024
 }
 
+fn read_gpu_name_quick() -> Option<String> {
+    let out = Command::new("nvidia-smi")
+        .args(["--query-gpu=name", "--format=csv,noheader"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1225,6 +1711,8 @@ mod tests {
             ollama_url: "http://127.0.0.1:19991".into(),
             polystrata_url: "http://127.0.0.1:19992".into(),
             llama_url: "http://127.0.0.1:19993".into(),
+            gateway_url: None,
+            gateway_api_key: None,
         };
 
         let ctrl = ResourceController::with_endpoints(&dir, dead_endpoints.clone());
@@ -1346,6 +1834,7 @@ mod tests {
                 owner: "cli".into(),
                 reason: "studio".into(),
                 job_id: None,
+                lease_id: None,
                 reserved_at: chrono::Utc::now().to_rfc3339(),
             }),
             idle_unload_seconds: Some(120),
@@ -1360,6 +1849,134 @@ mod tests {
         .unwrap();
         ctrl.reload_state_if_disk_newer();
         assert_eq!(ctrl.current_state(), ResourceState::StudioReserved);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_fabric_resource_delegation_contract() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let busy_mode = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let busy_flag = busy_mode.clone();
+
+        tokio::spawn(async move {
+            for _ in 0..8 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or("");
+                let (status_line, body) = if first_line.starts_with("GET /v1/resources ") {
+                    (
+                        "HTTP/1.1 200 OK",
+                        json!({
+                            "schema": "lia-fabric-resources/1",
+                            "authority": "lia-local-fabric",
+                            "sampled_at": "2026-12-07T00:00:00Z",
+                            "gateway": {"state": "RESIDENT", "active_request": false, "idle_seconds": 60},
+                            "reservation": {"active": false},
+                            "runtimes": {
+                                "llama.cpp": {"residency": "RESIDENT", "model": "hermes4-local", "vram_mib": 9600, "rss_mib": 1024}
+                            },
+                            "managed": {"vram_mib": 9600, "ram_mib": 1024},
+                            "physical": {"vram_total_mib": 16311, "vram_used_mib": 10600, "vram_free_mib": 5711, "gpu_util_pct": 1, "ram_total_mib": 23965, "ram_available_mib": 14000}
+                        })
+                        .to_string(),
+                    )
+                } else if first_line.starts_with("POST /v1/resources/release ") {
+                    if busy_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        (
+                            "HTTP/1.1 409 Conflict",
+                            json!({"outcome": "BUSY", "reason": "ACTIVE_REQUEST"}).to_string(),
+                        )
+                    } else {
+                        (
+                            "HTTP/1.1 200 OK",
+                            json!({
+                                "outcome": "RESOURCE_RELEASE_VERIFIED",
+                                "request": "REQUEST_ACCEPTED",
+                                "execution": "UNLOAD_EXECUTED",
+                                "released": {"runtime": "llama.cpp", "model": "hermes4-local", "vram_mib": 9600, "ram_mib": 1024},
+                                "physical": {
+                                    "before": {"vram_used_mib": 10600, "ram_available_mib": 14000},
+                                    "after": {"vram_used_mib": 1000, "ram_available_mib": 15024}
+                                }
+                            })
+                            .to_string(),
+                        )
+                    }
+                } else if first_line.starts_with("POST /v1/resources/reserve ") {
+                    (
+                        "HTTP/1.1 200 OK",
+                        json!({
+                            "outcome": "STUDIO_RESERVED",
+                            "lease_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                            "released": {"runtime": "llama.cpp", "model": "hermes4-local", "vram_mib": 9600, "ram_mib": 1024}
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 200 OK",
+                        json!({"outcome": "RESERVATION_RELEASED", "model_loaded": false})
+                            .to_string(),
+                    )
+                };
+                let resp = format!(
+                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("lia_res_fab_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let ctrl = ResourceController::with_endpoints(
+            &dir,
+            RuntimeEndpoints {
+                ollama_url: "http://127.0.0.1:19991".into(),
+                polystrata_url: "http://127.0.0.1:19992".into(),
+                llama_url: "http://127.0.0.1:19993".into(),
+                gateway_url: Some(format!("http://{addr}")),
+                gateway_api_key: Some("test-key".into()),
+            },
+        );
+
+        // 1. Status reflects canonical Fabric resident model.
+        let st = ctrl.status().await;
+        assert_eq!(st.authority.as_deref(), Some("lia-local-fabric"));
+        assert_eq!(st.telemetry.resident_models.len(), 1);
+        assert_eq!(st.telemetry.resident_models[0].model, "hermes4-local");
+
+        // 2. BUSY refusal must NOT report unloaded.
+        busy_mode.store(true, std::sync::atomic::Ordering::Relaxed);
+        let err = ctrl.release_resources(1000).await.unwrap_err();
+        assert!(err.to_string().contains("BUSY"));
+        assert_ne!(ctrl.inner.lock().last_results[0].status, "unloaded");
+
+        // 3. Verified release records real reclaimed VRAM/RAM.
+        busy_mode.store(false, std::sync::atomic::Ordering::Relaxed);
+        let rel = ctrl.release_resources(1000).await.unwrap();
+        assert_eq!(rel.last_reclaimed_vram_mib, 9600);
+        assert_eq!(rel.last_reclaimed_ram_mib, 1024);
+        assert_eq!(
+            rel.operation_outcome.as_deref(),
+            Some("RESOURCE_RELEASE_VERIFIED")
+        );
+
+        // 4. Studio reserve + resume pass through Fabric.
+        let _ = ctrl
+            .reserve_studio("lia-studio", "render", None, 1000)
+            .await
+            .unwrap();
+        let _ = ctrl.resume_ai().await.unwrap();
 
         let _ = fs::remove_dir_all(&dir);
     }
