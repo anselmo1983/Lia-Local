@@ -34,6 +34,10 @@ pub struct Session {
     save_session: Option<bool>,
     #[serde(default, skip_serializing_if = "is_false")]
     local_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cognitive_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     compress_threshold: Option<usize>,
 
@@ -141,6 +145,14 @@ impl Session {
         self.local_only = value;
     }
 
+    pub fn cognitive_mode(&self) -> Option<&str> {
+        self.cognitive_mode.as_deref()
+    }
+
+    pub fn rag(&self) -> Option<&str> {
+        self.rag.as_deref()
+    }
+
     pub fn messages(&self) -> &[Message] {
         &self.messages
     }
@@ -161,6 +173,7 @@ impl Session {
         self.top_p
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_from_api(
         &mut self,
         model_id: Option<String>,
@@ -168,6 +181,8 @@ impl Session {
         top_p: Option<f64>,
         role_name: Option<String>,
         local_only: Option<bool>,
+        cognitive_mode: Option<String>,
+        rag: Option<String>,
         messages: Vec<Message>,
     ) {
         if let Some(m) = model_id {
@@ -180,6 +195,22 @@ impl Session {
         self.role_name = role_name.filter(|v| !v.trim().is_empty());
         if let Some(lo) = local_only {
             self.local_only = lo;
+        }
+        if let Some(mode) = cognitive_mode {
+            let trimmed = mode.trim().to_string();
+            self.cognitive_mode = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+        }
+        if let Some(r) = rag {
+            let trimmed = r.trim().to_string();
+            self.rag = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
         }
         self.messages = messages;
         self.dirty = true;
