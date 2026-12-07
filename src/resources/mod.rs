@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
@@ -159,7 +159,7 @@ struct InnerState {
 pub struct ResourceController {
     state_file: PathBuf,
     endpoints: RuntimeEndpoints,
-    http: Client,
+    http: Arc<OnceLock<Client>>,
     inner: Arc<Mutex<InnerState>>,
 }
 
@@ -185,11 +185,6 @@ impl ResourceController {
 
     pub fn with_endpoints(config_dir: &Path, endpoints: RuntimeEndpoints) -> Self {
         let state_file = config_dir.join("resource_state.json");
-        let http = Client::builder()
-            .timeout(Duration::from_secs(6))
-            .no_proxy()
-            .build()
-            .unwrap_or_else(|_| Client::new());
 
         let (state, reservation, idle_unload_seconds, reclaimed_vram, reclaimed_ram, last_results) =
             load_persisted_state_fail_closed(&state_file);
@@ -205,7 +200,7 @@ impl ResourceController {
         Self {
             state_file,
             endpoints,
-            http,
+            http: Arc::new(OnceLock::new()),
             inner: Arc::new(Mutex::new(InnerState {
                 state,
                 active_requests: 0,
@@ -219,6 +214,16 @@ impl ResourceController {
                 last_state_mtime,
             })),
         }
+    }
+
+    fn http(&self) -> &Client {
+        self.http.get_or_init(|| {
+            Client::builder()
+                .timeout(Duration::from_secs(6))
+                .no_proxy()
+                .build()
+                .unwrap_or_else(|_| Client::new())
+        })
     }
 
     pub fn try_admit_inference(
@@ -531,7 +536,7 @@ impl ResourceController {
 
     async fn unload_ollama(&self) -> RuntimeActionResult {
         let ps_url = format!("{}/api/ps", self.endpoints.ollama_url.trim_end_matches('/'));
-        let resp = match self.http.get(&ps_url).send().await {
+        let resp = match self.http().get(&ps_url).send().await {
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
                 return RuntimeActionResult {
@@ -588,7 +593,7 @@ impl ResourceController {
         let mut unloaded = Vec::new();
         for model in &models {
             let res = self
-                .http
+                .http()
                 .post(&gen_url)
                 .json(&json!({ "model": model, "keep_alive": 0 }))
                 .send()
@@ -624,7 +629,7 @@ impl ResourceController {
     async fn unload_polystrata(&self) -> RuntimeActionResult {
         let base = self.endpoints.polystrata_url.trim_end_matches('/');
         let models_url = format!("{base}/api/models");
-        let resp = match self.http.get(&models_url).send().await {
+        let resp = match self.http().get(&models_url).send().await {
             Ok(r) if r.status().is_success() => r,
             _ => {
                 return RuntimeActionResult {
@@ -663,7 +668,7 @@ impl ResourceController {
         }
 
         let unload_url = format!("{base}/api/models/unload");
-        match self.http.post(&unload_url).json(&json!({})).send().await {
+        match self.http().post(&unload_url).json(&json!({})).send().await {
             Ok(r) if r.status().is_success() => RuntimeActionResult {
                 runtime: "polystrata".into(),
                 status: "unloaded".into(),
@@ -688,7 +693,7 @@ impl ResourceController {
     async fn unload_llama(&self) -> RuntimeActionResult {
         let base = self.endpoints.llama_url.trim_end_matches('/');
         let health_url = format!("{base}/health");
-        match self.http.get(&health_url).send().await {
+        match self.http().get(&health_url).send().await {
             Ok(r) if r.status().is_success() => {}
             _ => {
                 return RuntimeActionResult {
@@ -701,7 +706,7 @@ impl ResourceController {
         }
 
         let unload_url = format!("{base}/models/unload");
-        if let Ok(r) = self.http.post(&unload_url).json(&json!({})).send().await {
+        if let Ok(r) = self.http().post(&unload_url).json(&json!({})).send().await {
             if r.status().is_success() {
                 return RuntimeActionResult {
                     runtime: "llama.cpp".into(),
@@ -741,7 +746,7 @@ impl ResourceController {
     async fn query_ollama_resident_models(&self) -> Vec<ResidentModelInfo> {
         let ps_url = format!("{}/api/ps", self.endpoints.ollama_url.trim_end_matches('/'));
         let Ok(resp) = self
-            .http
+            .http()
             .get(&ps_url)
             .timeout(Duration::from_millis(TELEMETRY_PROBE_TIMEOUT_MS))
             .send()
@@ -780,7 +785,7 @@ impl ResourceController {
         let base = self.endpoints.polystrata_url.trim_end_matches('/');
         let timeout = Duration::from_millis(TELEMETRY_PROBE_TIMEOUT_MS);
         let models_url = format!("{base}/v1/models");
-        if let Ok(resp) = self.http.get(&models_url).timeout(timeout).send().await {
+        if let Ok(resp) = self.http().get(&models_url).timeout(timeout).send().await {
             if resp.status().is_success() {
                 if let Ok(val) = resp.json::<Value>().await {
                     let parsed = parse_openai_or_runtime_models(&val, "polystrata");
@@ -791,7 +796,7 @@ impl ResourceController {
             }
         }
         let health_url = format!("{base}/health");
-        if let Ok(resp) = self.http.get(&health_url).timeout(timeout).send().await {
+        if let Ok(resp) = self.http().get(&health_url).timeout(timeout).send().await {
             if resp.status().is_success() {
                 if let Ok(val) = resp.json::<Value>().await {
                     if let Some(model) = val["model"]
@@ -816,7 +821,7 @@ impl ResourceController {
         let base = self.endpoints.llama_url.trim_end_matches('/');
         let timeout = Duration::from_millis(TELEMETRY_PROBE_TIMEOUT_MS);
         let models_url = format!("{base}/v1/models");
-        if let Ok(resp) = self.http.get(&models_url).timeout(timeout).send().await {
+        if let Ok(resp) = self.http().get(&models_url).timeout(timeout).send().await {
             if resp.status().is_success() {
                 if let Ok(val) = resp.json::<Value>().await {
                     let parsed = parse_openai_or_runtime_models(&val, "llama.cpp");
@@ -827,7 +832,7 @@ impl ResourceController {
             }
         }
         let health_url = format!("{base}/health");
-        if let Ok(resp) = self.http.get(&health_url).timeout(timeout).send().await {
+        if let Ok(resp) = self.http().get(&health_url).timeout(timeout).send().await {
             if resp.status().is_success() {
                 if let Ok(val) = resp.json::<Value>().await {
                     if val["status"].as_str() == Some("ok") {
