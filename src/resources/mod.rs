@@ -332,7 +332,9 @@ impl ResourceController {
 
     fn persist_locked(&self, guard: &mut InnerState) -> Result<()> {
         persist_state_atomic(&self.state_file, guard)?;
-        guard.last_state_mtime = fs::metadata(&self.state_file).and_then(|m| m.modified()).ok();
+        guard.last_state_mtime = fs::metadata(&self.state_file)
+            .and_then(|m| m.modified())
+            .ok();
         Ok(())
     }
 

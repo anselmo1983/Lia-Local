@@ -805,7 +805,10 @@ mod tests {
         assert_eq!(failed.verdict, CurationVerdict::Keep);
         assert!(!failed.promoted);
         assert!(failed.vault_artifact_ref.is_none());
-        assert!(failed.notes.iter().any(|n| n.contains("promote-vault request failed")));
+        assert!(failed
+            .notes
+            .iter()
+            .any(|n| n.contains("promote-vault request failed")));
 
         // 2. Non-2xx response -> vault_artifact_ref must be None and HTTP error recorded in notes.
         let err_listener = TcpListener::bind("127.0.0.1:0").unwrap();
