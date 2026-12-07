@@ -2,6 +2,16 @@
 
 All notable changes to **LIA Local AI** (fork of `sigoden/aichat` `v0.30.0`) are documented in this file.
 
+## [0.30.0-lia.s06.2] - 2026-12-07 (S06.2 Canonical Resource Authority)
+
+### Fixed
+- **Canonical Resource Authority Delegation (`src/resources/mod.rs`, `assets/playground.html`):**
+  - Delegated `status()`, `release_resources()`, `reserve_studio()`, and `resume_ai()` to the canonical Fabric `lia-fabric-resources/1` contract on `lia-model-gateway.service` (`GET /v1/resources`, `POST /v1/resources/{release,reserve,resume}`), eliminating the S06.1 false-positive `llama.cpp: unloaded` bug.
+  - Hardened standalone `unload_llama()` fallback to verify `/health` offline before reporting `unloaded`.
+  - Updated Resource Control Center UI to display canonical authority, Fabric state, resident model/runtime, active reservation, real reclaimed VRAM/RAM, and explicit `BUSY`/`DENIED`/`GATEWAY_UNAVAILABLE` refusal reasons.
+  - Added `resources::tests::test_fabric_resource_delegation_contract` unit test.
+- **Physical & Federated Closure:** Verified physical VRAM/RAM unload across Ollama (`5,189 MiB`), llama.cpp (`9,669 MiB`), and PolyStrata (`12,592 MiB`), global `FABRIC_STUDIO_RESERVED` isolation, `CT201` Hermes terminal job completion (`status=completed`), and `CT112` SystemOne canonical policy (`HOLD_POLICY` with `HTTP 403 local_only` preserved).
+
 ## [0.30.0-lia.9d74ad2] - 2026-12-07 (PR #6 — S05.1 / S06.1)
 
 ### Fixed (P0 / P1 Production Functional Recovery)

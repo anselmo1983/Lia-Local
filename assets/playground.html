@@ -4828,15 +4828,31 @@
 
         const t = this.resourceStatus.telemetry || {};
         const lines = [];
+        if (this.resourceStatus.authority) {
+          const fs = this.resourceStatus.fabric_state ? ` · Fabric: ${this.resourceStatus.fabric_state}` : "";
+          lines.push(`Authority: ${this.resourceStatus.authority}${fs}`);
+        }
         if (t.vram_total_mib) lines.push(`VRAM: ${t.vram_used_mib} / ${t.vram_total_mib} MiB (${t.vram_free_mib} free)`);
-        if (t.ram_total_mib) lines.push(`RAM avail: ${t.ram_available_mib} / ${t.ram_total_mib} MiB · AI PSS: ${t.inference_pss_mib || 0} MiB`);
-        lines.push(`Active reqs: ${this.resourceStatus.active_requests || 0} · Resident: ${(t.resident_models || []).length}`);
+        if (t.ram_total_mib) lines.push(`RAM avail: ${t.ram_available_mib} / ${t.ram_total_mib} MiB · Managed AI: ${t.inference_pss_mib || 0} MiB`);
+        const residents = (t.resident_models || []).map(m => `${m.runtime}: ${m.model}`).join(", ") || "None";
+        lines.push(`Active reqs: ${this.resourceStatus.active_requests || 0} · Resident: ${residents}`);
+        if (this.resourceStatus.reservation) {
+          const r = this.resourceStatus.reservation;
+          lines.push(`Reservation: ${r.owner} (${r.reason})`);
+        }
+        if (this.resourceStatus.last_reclaimed_vram_mib > 0 || this.resourceStatus.last_reclaimed_ram_mib > 0) {
+          lines.push(`Last reclaimed: ${this.resourceStatus.last_reclaimed_vram_mib || 0} MiB VRAM · ${this.resourceStatus.last_reclaimed_ram_mib || 0} MiB RAM`);
+        }
+        if (this.resourceStatus.operation_outcome) {
+          const why = this.resourceStatus.operation_reason ? ` (${this.resourceStatus.operation_reason})` : "";
+          lines.push(`Outcome: ${this.resourceStatus.operation_outcome}${why}`);
+        }
         $("resource-telemetry").innerHTML = lines.map(l => `<div>${escapeForHTML(l)}</div>`).join("");
 
         const resBox = $("resource-results");
         const results = this.resourceStatus.last_results || [];
         if (results.length > 0) {
-          resBox.innerHTML = results.map(r => `<div>${escapeForHTML(r.runtime)}: <strong>${escapeForHTML(r.status)}</strong></div>`).join("");
+          resBox.innerHTML = results.map(r => `<div>${escapeForHTML(r.runtime)}: <strong>${escapeForHTML(r.status)}</strong>${r.detail ? ` · ${escapeForHTML(r.detail)}` : ""}</div>`).join("");
           resBox.hidden = false;
         } else {
           resBox.hidden = true;
@@ -4866,7 +4882,9 @@
           });
           const data = await res.json();
           if (!res.ok) {
-            toast(`Resource ${action} failed: ${data?.error || res.status}`);
+            const errMsg = data?.error?.message || data?.error || `HTTP ${res.status}`;
+            toast(`Resource ${action} refused: ${errMsg}`);
+            await this.loadResourceStatus();
             return;
           }
           this.resourceStatus = data;
