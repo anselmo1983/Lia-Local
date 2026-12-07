@@ -391,8 +391,10 @@ impl Server {
     }
 
     fn playground_page(&self) -> Result<AppResponse> {
-        let html = String::from_utf8_lossy(PLAYGROUND_HTML)
-            .replace("__LIA_SESSION_TOKEN__", &self.session_token);
+        let html = inject_playground_session_token(
+            &String::from_utf8_lossy(PLAYGROUND_HTML),
+            &self.session_token,
+        );
         let mut res = Response::builder()
             .header("Content-Type", "text/html; charset=utf-8")
             .body(Full::new(Bytes::from(html)).boxed())?;
@@ -459,7 +461,7 @@ impl Server {
                 .ok()
                 .and_then(|m| m.modified().ok())
                 .map(|t| chrono::DateTime::<Utc>::from(t).to_rfc3339());
-            let (model, message_count, compressed_count, local_only, title) =
+            let (model, message_count, compressed_count, local_only, cognitive_mode, rag, title) =
                 match Session::load(&self.config, &name, &path) {
                     Ok(session) => {
                         let first_user = session
@@ -479,10 +481,12 @@ impl Server {
                             session.messages().len(),
                             session.compressed_messages().len(),
                             session.local_only(),
+                            session.cognitive_mode().map(|s| s.to_string()),
+                            session.rag().map(|s| s.to_string()),
                             title,
                         )
                     }
-                    Err(_) => (String::new(), 0, 0, false, name.clone()),
+                    Err(_) => (String::new(), 0, 0, false, None, None, name.clone()),
                 };
             items.push(json!({
                 "id": name,
@@ -492,6 +496,8 @@ impl Server {
                 "message_count": message_count,
                 "compressed_count": compressed_count,
                 "local_only": local_only,
+                "cognitive_mode": cognitive_mode,
+                "rag": rag,
                 "updated_at": updated_at,
             }));
         }
@@ -528,6 +534,8 @@ impl Server {
             "top_p": session.top_p(),
             "role": session.role_name(),
             "local_only": session.local_only(),
+            "cognitive_mode": session.cognitive_mode(),
+            "rag": session.rag(),
             "tokens": session.tokens(),
             "compress_threshold": self.config.compress_threshold,
             "compressed_count": session.compressed_messages().len(),
@@ -564,11 +572,29 @@ impl Server {
 
         let raw_messages = body["messages"].as_array().cloned().unwrap_or_default();
         let messages = parse_messages(raw_messages)?;
-        let model_id = body["model"].as_str().map(|s| s.to_string());
+        let model_id = body["model"].as_str().map(|s| {
+            if s.trim() == DEFAULT_MODEL_NAME {
+                self.config.model.id()
+            } else {
+                s.to_string()
+            }
+        });
         let temperature = body["temperature"].as_f64();
         let top_p = body["top_p"].as_f64();
         let role_name = body["role"].as_str().map(|s| s.to_string());
         let local_only = body["local_only"].as_bool();
+        let cognitive_mode = match body["cognitive_mode"].as_str() {
+            Some(raw) if !raw.trim().is_empty() => {
+                let parsed = raw
+                    .trim()
+                    .parse::<crate::federation::CognitiveMode>()
+                    .map_err(|err| anyhow!("Invalid cognitive_mode: {err}"))?;
+                Some(parsed.as_str().to_string())
+            }
+            Some(_) => Some(String::new()),
+            None => None,
+        };
+        let rag = body["rag"].as_str().map(|s| s.to_string());
 
         let path = self.config.session_file(&name);
         let _lock = SessionFileLock::acquire(&path)?;
@@ -603,6 +629,8 @@ impl Server {
             top_p,
             role_name,
             local_only,
+            cognitive_mode,
+            rag,
             messages,
         );
         session.save(&name, &path, false)?;
@@ -617,6 +645,8 @@ impl Server {
             "tokens": session.tokens(),
             "needs_compress": needs_compress,
             "local_only": session.local_only(),
+            "cognitive_mode": session.cognitive_mode(),
+            "rag": session.rag(),
         });
         let res = Response::builder()
             .header("Content-Type", "application/json; charset=utf-8")
@@ -726,13 +756,70 @@ impl Server {
                 Err(_) => (false, String::new(), false),
             }
         };
+        let ct112_state = if circuit_open {
+            "DEGRADED"
+        } else if online {
+            "ONLINE"
+        } else if base_url.is_empty() {
+            "NOT_CONFIGURED"
+        } else {
+            "OFFLINE"
+        };
+        let hermes_url = std::env::var("LIA_HERMES_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let hermes_state = match hermes_url.as_deref() {
+            Some(url) => {
+                let probe_url = format!("{}/health", url.trim_end_matches('/'));
+                match reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_millis(1200))
+                    .no_proxy()
+                    .build()
+                {
+                    Ok(c) => match c.get(&probe_url).send().await {
+                        Ok(r) if r.status().is_success() => "ONLINE",
+                        Ok(r)
+                            if r.status() == reqwest::StatusCode::UNAUTHORIZED
+                                || r.status() == reqwest::StatusCode::FORBIDDEN =>
+                        {
+                            "UNAUTHORIZED"
+                        }
+                        _ => "OFFLINE",
+                    },
+                    Err(_) => "OFFLINE",
+                }
+            }
+            None => "NOT_CONFIGURED",
+        };
+        let mcp_configured = std::env::var("LIA_MCP_HUB_CMD")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .is_some()
+            || std::env::var("LIA_MCP_HUB_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .is_some();
+        let mcp_state = if mcp_configured {
+            "NOT_CHECKED"
+        } else {
+            "NOT_CONFIGURED"
+        };
         let data = json!({
             "online": online,
+            "state": ct112_state,
             "systemone_url": base_url,
             "default_mode": self.config.cognitive_mode().as_str(),
             "auto_ingest": self.config.federation_auto_ingest,
             "pending_spool": pending_spool,
             "circuit_open": circuit_open,
+            "authorities": {
+                "ct112_systemone": ct112_state,
+                "ct113_graphiti": if online { "ONLINE" } else { ct112_state },
+                "ct114_research": if online { "ONLINE" } else { ct112_state },
+                "ct201_hermes": hermes_state,
+                "ct202_knowledge_vault": if online { "ONLINE" } else { ct112_state },
+                "ct220_mcp_hub": mcp_state,
+            }
         });
         self.perf.cache_set(
             "federation_status",
@@ -2741,6 +2828,14 @@ impl Drop for SessionFileLock {
     }
 }
 
+fn inject_playground_session_token(template: &str, session_token: &str) -> String {
+    template.replacen(
+        "content=\"__LIA_SESSION_TOKEN__\"",
+        &format!("content=\"{session_token}\""),
+        1,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2873,5 +2968,20 @@ mod tests {
         assert!(!dir.join(".test.yaml.lock").exists());
         let _ = std::fs::remove_file(&p);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn test_playground_session_token_injection_preserves_js_guard() {
+        let token = "deadbeef0123456789abcdef01234567";
+        let rendered =
+            inject_playground_session_token(&String::from_utf8_lossy(PLAYGROUND_HTML), token);
+        assert!(rendered.contains(&format!(
+            "<meta name=\"lia-session-token\" content=\"{token}\">"
+        )));
+        assert!(
+            !rendered.contains(&format!("token !== \"{token}\"")),
+            "JS guard must never have the live session token substituted into it"
+        );
+        assert!(rendered.contains("x-lia-session-token"));
     }
 }

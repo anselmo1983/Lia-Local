@@ -2761,14 +2761,18 @@
         <div class="rail-inner">
           <div class="rail-top">
             <span class="rail-section-label">Sessions</span>
-            <button type="button" id="new-chat-btn" class="btn-secondary btn-xs"
-              aria-label="New Chat (Ctrl/Cmd+Shift+O)" title="New Chat (Ctrl/Cmd+Shift+O)">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75"
-                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-              <span>New</span>
-            </button>
+            <div class="control-inline">
+              <span id="session-save-status" class="control-hint" aria-live="polite" hidden></span>
+              <button type="button" id="session-retry-save-btn" class="btn-secondary btn-xs" hidden>Retry save</button>
+              <button type="button" id="new-chat-btn" class="btn-secondary btn-xs"
+                aria-label="New Chat (Ctrl/Cmd+Shift+O)" title="New Chat (Ctrl/Cmd+Shift+O)">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+                <span>New</span>
+              </button>
+            </div>
           </div>
 
           <div id="rail-sessions-list" class="rail-body"></div>
@@ -2822,9 +2826,9 @@
               </div>
             </div>
             <div class="perf-unavailable-row">
-              <span><strong>Runtime:</strong> On-demand in Inspector</span>
+              <span id="perf-context-latency"><strong>Context / Fed:</strong> 0 ms</span>
               <span><strong>RAM / VRAM:</strong> On-demand in Inspector</span>
-              <span><strong>Polling:</strong> Disabled (S04 Fast Path)</span>
+              <span><strong>Polling:</strong> Disabled (F10.3 Fast Path)</span>
             </div>
           </div>
         </section>
@@ -2985,7 +2989,7 @@
                 <div class="control">
                   <label for="cognitive_mode">
                     <span>Cognitive Mode</span>
-                    <span id="fed-mode-hint" class="control-hint">Local / Offline</span>
+                    <span id="fed-mode-hint" class="control-hint">Not checked</span>
                   </label>
                   <select id="cognitive_mode">
                     <option value="local">Local (Session)</option>
@@ -2995,6 +2999,7 @@
                     <option value="systemone">SystemOne (CT112)</option>
                     <option value="hybrid">Hybrid (Router)</option>
                   </select>
+                  <div id="cognitive-trace-box" class="result-viewer" hidden></div>
                 </div>
 
                 <div class="control-split">
@@ -3081,9 +3086,16 @@
             <details class="inspector-section">
               <summary>
                 <span>Federation &amp; Knowledge</span>
-                <span id="badge-federation" class="section-summary-badge">● Local</span>
+                <span id="badge-federation" class="section-summary-badge">Not checked</span>
               </summary>
               <div class="inspector-section-body" aria-label="Knowledge Lifecycle Center">
+                <div class="control-split">
+                  <span class="control-hint">Authorities (On-Demand)</span>
+                  <button type="button" id="fed-refresh-btn" class="btn-secondary btn-xs">Refresh</button>
+                </div>
+                <div id="federation-authorities-box" class="telemetry-box">
+                  <div>Not checked yet (open Inspector or click Refresh)</div>
+                </div>
                 <div class="control-row">
                   <div class="control">
                     <label for="memory_scope">Memory Scope</label>
@@ -3124,7 +3136,7 @@
             <details class="inspector-section">
               <summary>
                 <span>Capabilities, MCP &amp; Hermes</span>
-                <span id="badge-capabilities" class="section-summary-badge">Offline</span>
+                <span id="badge-capabilities" class="section-summary-badge">Not checked</span>
               </summary>
               <div class="inspector-section-body" aria-label="Federated Capabilities">
                 <div class="control">
@@ -3376,11 +3388,15 @@
       sessionLocalOnly: false,
       compressedCount: 0,
       sessions: [],
-      federationStatus: { online: false, pendingSpool: 0, systemoneUrl: "" },
+      sessionSaveState: "idle",
+      sessionSaveError: "",
+      _saveChain: Promise.resolve(),
+      lastCognitiveTrace: null,
+      federationStatus: { state: "NOT_CHECKED", online: false, pendingSpool: 0, systemoneUrl: "", authorities: null },
       resourceStatus: { state: "AVAILABLE", active_requests: 0, telemetry: {}, last_results: [] },
       resourceBusy: false,
       resourceIdlePolicy: 300,
-      capabilityCatalog: { online: false, routable: [], skills: [], tools: [] },
+      capabilityCatalog: { state: "NOT_CHECKED", online: false, routable: [], skills: [], tools: [] },
       selectedSkill: "",
       skillInput: "",
       mcpCatalog: { online: false, authority: "", transport: "", tools: [] },
@@ -3415,6 +3431,8 @@
         state: "Idle",
         ttftMs: null,
         elapsedMs: null,
+        ragMs: 0,
+        fedMs: 0,
         chunks: 0,
         chars: 0,
         completionTokens: null,
@@ -3498,6 +3516,17 @@
         this.renderPerfPanel();
         this.syncInspectorControls();
         this.updateUrl();
+
+        // Auto-restore requested or last active session after reload
+        if (!this.selectSessionId && this.sessions.length > 0) {
+          let targetSessionId = QUERY.session || "";
+          if (!targetSessionId) {
+            try { targetSessionId = localStorage.getItem("lia-local-ai-last-session") || ""; } catch { }
+          }
+          if (targetSessionId && this.sessions.some(s => s.id === targetSessionId)) {
+            await this.handleSelectSession(targetSessionId);
+          }
+        }
       },
 
       bindEvents() {
@@ -3592,7 +3621,10 @@
           this.syncInspectorControls();
           this.renderModeChips();
           this.updateUrl();
+          if (this.selectSessionId) this.persistCurrentSession();
         });
+        $("session-retry-save-btn")?.addEventListener("click", () => this.persistCurrentSession());
+        $("fed-refresh-btn")?.addEventListener("click", () => this.loadFederationStatus());
         $("session_local_only").addEventListener("change", (e) => {
           this.sessionLocalOnly = e.target.checked;
           this.syncInspectorControls();
@@ -3770,6 +3802,7 @@
         this.updateUrl();
         this.closeModelPicker(true);
         announceStatus(`Model selected: ${id}`);
+        if (this.selectSessionId) this.persistCurrentSession();
       },
 
       formatModelName(id) {
@@ -3816,14 +3849,19 @@
       renderModeChips() {
         const wrap = $("mode-chips");
         const chips = [];
-        if (this.resourceStatus?.state === "RESERVED") {
+        if (this.resourceStatus?.state === "STUDIO_RESERVED" || this.resourceStatus?.state === "RESERVED") {
           chips.push('<span class="mode-chip is-warning" title="GPU reserved for Studio Mode">▲ Studio Mode</span>');
         }
         if (this.sessionLocalOnly) {
           chips.push('<span class="mode-chip is-accent" title="Session stays strictly local">⊘ Local-only</span>');
         }
-        if (["memory", "research", "systemone", "hybrid"].includes(this.settings.mode) && !this.federationStatus.online) {
+        if (["memory", "research", "systemone", "hybrid"].includes(this.settings.mode) && this.federationStatus.state === "OFFLINE") {
           chips.push('<span class="mode-chip is-danger" title="CT112 federation unreachable">✕ Fed Offline</span>');
+        } else if (["memory", "research", "systemone", "hybrid"].includes(this.settings.mode) && this.federationStatus.state === "UNAUTHORIZED") {
+          chips.push('<span class="mode-chip is-danger" title="Session token rejected by backend">⊘ Auth Required</span>');
+        }
+        if (this.lastCognitiveTrace?.fallback) {
+          chips.push(`<span class="mode-chip is-warning" title="${escapeForHTML(this.lastCognitiveTrace.detail || "Fallback to local")}">▲ Fallback: ${escapeForHTML(this.lastCognitiveTrace.executedMode)}</span>`);
         }
         wrap.innerHTML = chips.join("");
       },
@@ -3946,16 +3984,67 @@
 
         $("delete-session-btn").hidden = !this.selectSessionId;
 
-        const fedLabel = this.federationStatus.online
-          ? `✓ CT112 Online${this.federationStatus.pendingSpool > 0 ? ` · ${this.federationStatus.pendingSpool} queued` : ""}`
-          : "● Local / Offline";
-        $("fed-mode-hint").textContent = fedLabel;
+        const fedState = this.sessionLocalOnly ? "LOCAL_ONLY" : (this.federationStatus.state || "NOT_CHECKED");
+        const fedLabelMap = {
+          ONLINE: `✓ CT112 Online${this.federationStatus.pendingSpool > 0 ? ` · ${this.federationStatus.pendingSpool} queued` : ""}`,
+          NOT_CHECKED: "○ Not checked",
+          CONNECTING: "◐ Checking…",
+          DEGRADED: "▲ Degraded (circuit open)",
+          OFFLINE: "✕ Offline",
+          UNAUTHORIZED: "⊘ Unauthorized",
+          LOCAL_ONLY: "⊘ Local-only",
+          NOT_CONFIGURED: "○ Not configured",
+        };
+        $("fed-mode-hint").textContent = fedLabelMap[fedState] || fedState;
         $("badge-session-mode").textContent = this.sessionLocalOnly ? "⊘ Local-only" : this.settings.mode;
 
         const fedBadge = $("badge-federation");
-        fedBadge.textContent = this.federationStatus.online ? "✓ CT112" : "● Local";
-        fedBadge.className = "section-summary-badge" + (this.federationStatus.online ? " is-ok" : "");
+        const fedBadgeMap = {
+          ONLINE: "✓ CT112",
+          NOT_CHECKED: "Not checked",
+          CONNECTING: "Checking…",
+          DEGRADED: "▲ Degraded",
+          OFFLINE: "✕ Offline",
+          UNAUTHORIZED: "⊘ Auth",
+          LOCAL_ONLY: "⊘ Local-only",
+          NOT_CONFIGURED: "Not configured",
+        };
+        fedBadge.textContent = fedBadgeMap[fedState] || fedState;
+        fedBadge.className = "section-summary-badge" + (fedState === "ONLINE" ? " is-ok" : (fedState === "OFFLINE" || fedState === "UNAUTHORIZED") ? " is-err" : fedState === "DEGRADED" ? " is-warn" : "");
 
+        const authBox = $("federation-authorities-box");
+        if (authBox) {
+          const auth = this.federationStatus.authorities;
+          if (auth) {
+            const labels = [
+              ["CT112 SystemOne", auth.ct112_systemone],
+              ["CT113 Graphiti", auth.ct113_graphiti],
+              ["CT114 Research", auth.ct114_research],
+              ["CT201 Hermes", auth.ct201_hermes],
+              ["CT202 Vault", auth.ct202_knowledge_vault],
+              ["CT220 MCP Hub", this.mcpCatalog.online ? "ONLINE" : auth.ct220_mcp_hub],
+            ];
+            authBox.innerHTML = labels.map(([k, v]) => `<div>${escapeForHTML(k)}: <strong>${escapeForHTML(v || "NOT_CHECKED")}</strong></div>`).join("");
+          } else {
+            authBox.innerHTML = `<div>State: <strong>${escapeForHTML(fedState)}</strong></div>`;
+          }
+        }
+
+        const traceBox = $("cognitive-trace-box");
+        if (traceBox) {
+          const tr = this.lastCognitiveTrace;
+          if (tr) {
+            const srcText = (tr.sources && tr.sources.length) ? tr.sources.join(", ") : "none";
+            traceBox.innerHTML = `<div><strong>${escapeForHTML(tr.requestedMode)}</strong> → <strong>${escapeForHTML(tr.executedMode)}</strong> (${escapeForHTML(tr.authorityState)})</div>` +
+              (tr.detail ? `<div>${escapeForHTML(tr.detail)}</div>` : "") +
+              `<div>Sources: ${escapeForHTML(srcText)}</div>`;
+            traceBox.hidden = false;
+          } else {
+            traceBox.hidden = true;
+          }
+        }
+
+        this.renderSaveStatus();
         this.syncKnowledgeUI();
         this.syncCapabilitiesUI();
         this.renderModeChips();
@@ -3986,8 +4075,30 @@
       updateFooterSessionCount() {
         const el = $("footer-session-count");
         if (!el) return;
-        const count = Math.max(1, (this.sessions || []).length);
+        const count = (this.sessions || []).length;
         el.textContent = `${count} ${count === 1 ? "session" : "sessions"}`;
+      },
+
+      renderSaveStatus() {
+        const el = $("session-save-status");
+        const retryBtn = $("session-retry-save-btn");
+        if (!el) return;
+        if (this.sessionSaveState === "saving") {
+          el.textContent = "Saving…";
+          el.hidden = false;
+          if (retryBtn) retryBtn.hidden = true;
+        } else if (this.sessionSaveState === "saved") {
+          el.textContent = "✓ Saved";
+          el.hidden = false;
+          if (retryBtn) retryBtn.hidden = true;
+        } else if (this.sessionSaveState === "failed") {
+          el.textContent = `✕ ${this.sessionSaveError || "Save failed"}`;
+          el.hidden = false;
+          if (retryBtn) retryBtn.hidden = false;
+        } else {
+          el.hidden = true;
+          if (retryBtn) retryBtn.hidden = true;
+        }
       },
 
       pulseEmblem(boost = 1.0) {
@@ -4221,12 +4332,19 @@
       renderPerfPanel() {
         $("perf-model").textContent = this.settings.model || "—";
         $("perf-model").title = this.settings.model || "";
-        const glyphMap = { Idle: "●", Streaming: "◐", Completed: "✓", Aborted: "■", Error: "✕" };
+        const glyphMap = { Idle: "●", Retrieving: "◐", Loading: "◐", Streaming: "◐", Completed: "✓", Aborted: "■", Error: "✕" };
         const stEl = $("perf-state");
         stEl.textContent = `${glyphMap[this.perf.state] || "●"} ${this.perf.state}`;
         stEl.className = `perf-value state-${this.perf.state.toLowerCase()}`;
-        $("perf-ttft").textContent = this.perf.ttftMs !== null ? `${this.perf.ttftMs} ms` : "—";
+        $("perf-ttft").textContent = this.perf.ttftMs !== null ? `${this.perf.ttftMs} ms` : (this.perf.state === "Loading" ? "loading model…" : "—");
         $("perf-throughput").textContent = this.perf.throughputLabel;
+        const ctxEl = $("perf-context-latency");
+        if (ctxEl) {
+          const parts = [];
+          if (this.perf.ragMs > 0) parts.push(`RAG ${this.perf.ragMs} ms`);
+          if (this.perf.fedMs > 0) parts.push(`Fed ${this.perf.fedMs} ms`);
+          ctxEl.innerHTML = `<strong>Context / Fed:</strong> ${parts.length ? parts.join(" · ") : "0 ms"}`;
+        }
       },
 
       renderInputImages() {
@@ -4605,12 +4723,17 @@
         this.sessionVersion = "";
         this.sessionLocalOnly = false;
         this.compressedCount = 0;
+        this.sessionSaveState = "idle";
+        this.sessionSaveError = "";
+        this.lastCognitiveTrace = null;
+        try { localStorage.removeItem("lia-local-ai-last-session"); } catch { }
         this.resetPerf();
         this.renderSessionsList();
         this.renderMessages();
         this.syncComposerButtons();
         this.syncInspectorControls();
         this.renderModelPicker();
+        this.updateUrl();
         this.focusInput();
         announceStatus("Started new chat");
       },
@@ -4618,7 +4741,14 @@
       async loadSessions() {
         try {
           const res = await fetch(SESSIONS_API, { headers: getSessionHeaders() });
-          if (!res.ok) return;
+          if (!res.ok) {
+            if (res.status === 401 || res.status === 403) {
+              this.sessionSaveState = "failed";
+              this.sessionSaveError = `Auth error (HTTP ${res.status})`;
+              this.renderSaveStatus();
+            }
+            return;
+          }
           const payload = await res.json();
           const list = Array.isArray(payload?.data) ? payload.data : [];
           this.sessions = list.map(item => ({
@@ -4626,6 +4756,8 @@
             name: item.name,
             sessionTitle: item.title || item.name,
             model: item.model || "",
+            cognitiveMode: item.cognitive_mode || "",
+            rag: item.rag || "",
             messageCount: item.message_count || 0,
             compressedCount: item.compressed_count || 0,
             localOnly: !!item.local_only,
@@ -4639,19 +4771,34 @@
       },
 
       async loadFederationStatus() {
+        this.federationStatus.state = "CONNECTING";
+        this.syncInspectorControls();
         try {
           const res = await fetch(FEDERATION_STATUS_API, { headers: getSessionHeaders() });
-          if (!res.ok) return;
+          if (res.status === 401 || res.status === 403) {
+            this.federationStatus = { state: "UNAUTHORIZED", online: false, pendingSpool: 0, systemoneUrl: "", authorities: null };
+            this.syncInspectorControls();
+            return;
+          }
+          if (!res.ok) {
+            this.federationStatus.state = "OFFLINE";
+            this.federationStatus.online = false;
+            this.syncInspectorControls();
+            return;
+          }
           const data = await res.json();
           this.federationStatus = {
+            state: data.state || (data.online ? "ONLINE" : "OFFLINE"),
             online: !!data.online,
             pendingSpool: data.pending_spool || 0,
             systemoneUrl: data.systemone_url || "",
+            authorities: data.authorities || null,
           };
-          if (!QUERY.mode && data.default_mode) {
+          if (!QUERY.mode && !this.selectSessionId && data.default_mode) {
             this.settings.mode = data.default_mode;
           }
         } catch {
+          this.federationStatus.state = "OFFLINE";
           this.federationStatus.online = false;
         }
         this.syncInspectorControls();
@@ -4674,9 +4821,10 @@
       renderResourceUI() {
         const st = this.resourceStatus.state || "AVAILABLE";
         const badge = $("badge-resources");
-        const glyph = st === "RESERVED" ? "▲" : (st === "ERROR" || st === "PARTIAL_RELEASE" ? "✕" : "●");
+        const isReserved = st === "STUDIO_RESERVED" || st === "RESERVED";
+        const glyph = isReserved ? "▲" : (st === "ERROR" || st === "PARTIAL_RELEASE" ? "✕" : "●");
         badge.textContent = `${glyph} ${st}`;
-        badge.className = "section-summary-badge" + (st === "RESERVED" ? " is-warn" : st === "AVAILABLE" ? " is-ok" : " is-err");
+        badge.className = "section-summary-badge" + (isReserved ? " is-warn" : st === "AVAILABLE" ? " is-ok" : " is-err");
 
         const t = this.resourceStatus.telemetry || {};
         const lines = [];
@@ -4954,11 +5102,16 @@
 
       syncCapabilitiesUI() {
         const capOnline = !!this.capabilityCatalog.online;
+        const capState = this.capabilityCatalog.state || (capOnline ? "ONLINE" : "NOT_CHECKED");
         const badge = $("badge-capabilities");
         badge.textContent = capOnline
           ? `✓ ${(this.capabilityCatalog.routable || []).length}c · ${(this.capabilityCatalog.skills || []).length}s`
-          : "Offline";
-        badge.className = "section-summary-badge" + (capOnline ? " is-ok" : "");
+          : capState === "NOT_CHECKED"
+            ? "Not checked"
+            : capState === "UNAUTHORIZED"
+              ? "⊘ Auth"
+              : "✕ Offline";
+        badge.className = "section-summary-badge" + (capOnline ? " is-ok" : (capState === "OFFLINE" || capState === "UNAUTHORIZED") ? " is-err" : "");
 
         const $sk = $("skill-select");
         const prevSk = this.selectedSkill;
@@ -5159,10 +5312,22 @@
       async discoverCapabilities() {
         try {
           const res = await fetch(`${CAPABILITIES_API}/discover`, { headers: getSessionHeaders() });
-          if (!res.ok) return;
-          this.capabilityCatalog = await res.json();
+          if (res.status === 401 || res.status === 403) {
+            this.capabilityCatalog = { state: "UNAUTHORIZED", online: false, routable: [], skills: [], tools: [] };
+            this.syncCapabilitiesUI();
+            return;
+          }
+          if (!res.ok) {
+            this.capabilityCatalog.online = false;
+            this.capabilityCatalog.state = "OFFLINE";
+            this.syncCapabilitiesUI();
+            return;
+          }
+          const data = await res.json();
+          this.capabilityCatalog = { ...data, state: data.online ? "ONLINE" : "OFFLINE" };
         } catch {
           this.capabilityCatalog.online = false;
+          this.capabilityCatalog.state = "OFFLINE";
         }
         this.syncCapabilitiesUI();
       },
@@ -5256,42 +5421,72 @@
         return `web-${stamp}-${slug}`;
       },
 
-      async persistCurrentSession() {
+      persistCurrentSession() {
+        this._saveChain = this._saveChain
+          .then(() => this._doPersistCurrentSession())
+          .catch((err) => {
+            console.warn("Session save chain error", err);
+          });
+        return this._saveChain;
+      },
+
+      async _doPersistCurrentSession() {
         const validMessages = [];
         for (const msg of this.messages) {
-          if (msg.state === "failed" || msg.state === "loading") continue;
-          if (!msg.content && msg.role === "assistant") continue;
+          if (msg.state === "loading") continue;
+          if (msg.state === "failed" && !msg.aborted) continue;
+          if (msg.role === "assistant" && !msg.content) continue;
           validMessages.push({ role: msg.role, content: msg.content });
         }
-        if (validMessages.length === 0) return;
+        if (validMessages.length === 0) return false;
         const sessionName = this.selectSessionId || this.generateSessionName();
+        const payload = {
+          expected_version: this.sessionVersion || undefined,
+          model: this.settings.model,
+          temperature: this.settings.temperature,
+          top_p: this.settings.top_p,
+          role: this.settings.role,
+          local_only: this.sessionLocalOnly,
+          cognitive_mode: this.settings.mode,
+          rag: this.settings.rag,
+          messages: validMessages,
+        };
+        this.sessionSaveState = "saving";
+        this.sessionSaveError = "";
+        this.renderSaveStatus();
         try {
           const res = await fetch(`${SESSIONS_API}/${encodeURIComponent(sessionName)}`, {
             method: "PUT",
             headers: getSessionHeaders(),
-            body: JSON.stringify({
-              expected_version: this.sessionVersion || undefined,
-              model: this.settings.model,
-              temperature: this.settings.temperature,
-              top_p: this.settings.top_p,
-              role: this.settings.role,
-              local_only: this.sessionLocalOnly,
-              messages: validMessages,
-            }),
+            body: JSON.stringify(payload),
           });
           if (res.status === 409) {
             toast("Session changed externally (CLI/other tab). Reloading latest.");
             const currentId = this.selectSessionId;
             this.selectSessionId = null;
             if (currentId) await this.handleSelectSession(currentId);
-            return;
+            return false;
           }
-          if (!res.ok) return;
+          if (!res.ok) {
+            this.sessionSaveState = "failed";
+            this.sessionSaveError = `Save failed (HTTP ${res.status})`;
+            this.renderSaveStatus();
+            try { localStorage.setItem("lia-local-ai-recovery-draft", JSON.stringify({ sessionName, payload, ts: Date.now() })); } catch { }
+            toast(`Session save failed (HTTP ${res.status}) — click Retry save`);
+            return false;
+          }
           const saved = await res.json();
           this.selectSessionId = saved.id || sessionName;
           this.sessionVersion = saved.version || "";
+          this.sessionSaveState = "saved";
+          this.sessionSaveError = "";
+          try {
+            localStorage.setItem("lia-local-ai-last-session", this.selectSessionId);
+            localStorage.removeItem("lia-local-ai-recovery-draft");
+          } catch { }
           await this.loadSessions();
           this.syncInspectorControls();
+          this.updateUrl();
           if (saved.needs_compress) {
             toast("Compressing session context…");
             fetch(`${SESSIONS_API}/${encodeURIComponent(this.selectSessionId)}/compress`, {
@@ -5310,8 +5505,15 @@
               })
               .catch(() => { });
           }
+          return true;
         } catch (err) {
+          this.sessionSaveState = "failed";
+          this.sessionSaveError = "Save failed (network)";
+          this.renderSaveStatus();
+          try { localStorage.setItem("lia-local-ai-recovery-draft", JSON.stringify({ sessionName, payload, ts: Date.now() })); } catch { }
+          toast("Session save failed — click Retry save");
           console.warn("Failed to persist session", err);
+          return false;
         }
       },
 
@@ -5339,6 +5541,12 @@
               this.settings.model = data.model;
               this.handleModelChange();
             }
+            if (data.cognitive_mode) {
+              this.settings.mode = data.cognitive_mode;
+            }
+            if (typeof data.rag === "string" && this.rags.includes(data.rag)) {
+              this.settings.rag = data.rag;
+            }
             this.settings.temperature = data.temperature ?? null;
             this.settings.top_p = data.top_p ?? null;
             this.settings.role = data.role || "";
@@ -5348,6 +5556,9 @@
             this.sessionMode = this.messages.length > 0;
             this.sessionTitle = session.sessionTitle || data.name;
             this.selectSessionId = data.id;
+            this.sessionSaveState = "saved";
+            this.sessionSaveError = "";
+            try { localStorage.setItem("lia-local-ai-last-session", this.selectSessionId); } catch { }
             this.closeSessionsModal();
             this.resetPerf();
             if (window.innerWidth < 1100) { this.sessionsRailOpen = false; this.syncLayout(); }
@@ -5355,6 +5566,7 @@
             this.renderMessages();
             this.renderModelPicker();
             this.syncInspectorControls();
+            this.updateUrl();
             requestAnimationFrame(() => this.autoScrollChatBodyToBottom());
             return;
           } catch (err) {
@@ -5377,13 +5589,18 @@
 
       updateUrl() {
         const newUrl = new URL(location.href);
-        ["model", "rag", "role", "max_output_tokens", "temperature", "top_p"].forEach(key => {
+        ["model", "rag", "role", "mode", "max_output_tokens", "temperature", "top_p"].forEach(key => {
           if (this.settings[key] || typeof this.settings[key] === "number") {
             newUrl.searchParams.set(key, String(this.settings[key]));
           } else {
             newUrl.searchParams.delete(key);
           }
         });
+        if (this.selectSessionId) {
+          newUrl.searchParams.set("session", this.selectSessionId);
+        } else {
+          newUrl.searchParams.delete("session");
+        }
         history.replaceState(null, "", newUrl.toString());
       },
 
@@ -5413,7 +5630,7 @@
         let succeed = false;
         const startTime = performance.now();
         let firstTokenTime = null;
-        this.perf = { state: "Streaming", ttftMs: null, elapsedMs: null, chunks: 0, chars: 0, completionTokens: null, throughputLabel: "—" };
+        this.perf = { state: "Loading", ttftMs: null, elapsedMs: null, ragMs: 0, fedMs: 0, chunks: 0, chars: 0, completionTokens: null, throughputLabel: "—" };
         this.renderPerfPanel();
         announceStatus(`Generating response with ${this.settings.model}`);
 
@@ -5422,41 +5639,117 @@
           const rawQuery = (lastUserMsg?.role === "user" && typeof lastUserMsg.content === "string") ? lastUserMsg.content : "";
           let ragContext = "";
           let fedContext = "";
+          const requestedMode = this.settings.mode || "local";
+          const trace = {
+            requestedMode,
+            executedMode: requestedMode,
+            authorityState: "LOCAL_ONLY",
+            fallback: false,
+            detail: "",
+            sources: [],
+          };
 
-          if (this.settings.rag && rawQuery) {
-            ragContext = await this.searchRag(this.settings.rag, rawQuery);
-          }
-          if (!this.sessionLocalOnly && this.settings.scope !== "private-local" && ["memory", "research", "systemone", "hybrid"].includes(this.settings.mode) && rawQuery) {
-            try {
-              const historyChars = body.messages.reduce((acc, m) => acc + (typeof m.content === "string" ? m.content.length : 0), 0);
-              const fedRes = await fetch(FEDERATION_CONTEXT_API, {
-                method: "POST",
-                headers: getSessionHeaders(),
-                signal: this.askAbortController.signal,
-                body: JSON.stringify({
-                  mode: this.settings.mode,
-                  scope: this.settings.scope || "collective",
-                  profile_id: this.settings.profileId || undefined,
-                  query: rawQuery,
-                  model: this.settings.model,
-                  local_only: this.sessionLocalOnly,
-                  history_tokens_used: Math.ceil(historyChars / 4),
-                  max_output_tokens: this.settings.max_output_tokens || undefined,
-                }),
-              });
-              if (fedRes.ok) {
-                const fedData = await fedRes.json();
-                const st = fedData?.status?.state;
-                this.federationStatus.online = st === "online" || st === "decision_denied" || st === "access_denied";
-                if (st === "decision_denied") toast("DECISION_DENIED (CT112 local_only): auxiliary context only");
-                else if (st === "access_denied") toast("ACCESS_DENIED: unauthorized profile for requested scope");
-                if (fedData?.context) fedContext = fedData.context;
-              }
-            } catch {
-              this.federationStatus.online = false;
+          if ((this.settings.rag || requestedMode === "local-rag") && rawQuery) {
+            if (this.settings.rag) {
+              this.perf.state = "Retrieving";
+              this.renderPerfPanel();
+              const tRag = performance.now();
+              ragContext = await this.searchRag(this.settings.rag, rawQuery);
+              this.perf.ragMs = Math.round(performance.now() - tRag);
+              trace.sources.push(`local-rag:${this.settings.rag}`);
+              trace.detail = ragContext ? `Retrieved local RAG context (${this.perf.ragMs} ms)` : "Local RAG returned no matches";
+            } else if (requestedMode === "local-rag") {
+              trace.executedMode = "local";
+              trace.fallback = true;
+              trace.detail = "No local RAG selected; executed in local mode";
             }
-            this.renderModeChips();
           }
+          if (["memory", "research", "systemone", "hybrid"].includes(requestedMode) && rawQuery) {
+            if (this.sessionLocalOnly || this.settings.scope === "private-local") {
+              trace.executedMode = "local";
+              trace.authorityState = "LOCAL_ONLY";
+              trace.fallback = true;
+              trace.detail = "Session is local-only; federation blocked";
+            } else {
+              this.perf.state = "Retrieving";
+              this.renderPerfPanel();
+              const tFed = performance.now();
+              try {
+                const historyChars = body.messages.reduce((acc, m) => acc + (typeof m.content === "string" ? m.content.length : 0), 0);
+                const fedRes = await fetch(FEDERATION_CONTEXT_API, {
+                  method: "POST",
+                  headers: getSessionHeaders(),
+                  signal: this.askAbortController.signal,
+                  body: JSON.stringify({
+                    mode: requestedMode,
+                    scope: this.settings.scope || "collective",
+                    profile_id: this.settings.profileId || undefined,
+                    query: rawQuery,
+                    model: this.settings.model,
+                    local_only: this.sessionLocalOnly,
+                    history_tokens_used: Math.ceil(historyChars / 4),
+                    max_output_tokens: this.settings.max_output_tokens || undefined,
+                  }),
+                });
+                this.perf.fedMs = Math.round(performance.now() - tFed);
+                if (fedRes.ok) {
+                  const fedData = await fedRes.json();
+                  const st = fedData?.status?.state || "offline";
+                  const online = st === "online" || st === "decision_denied" || st === "access_denied";
+                  this.federationStatus.online = online;
+                  this.federationStatus.state = online ? (st === "decision_denied" ? "LOCAL_ONLY" : "ONLINE") : "OFFLINE";
+                  if (Array.isArray(fedData?.sources)) trace.sources.push(...fedData.sources);
+                  trace.detail = fedData?.status?.detail || "";
+                  if (st === "decision_denied") {
+                    trace.executedMode = "systemone (local_only)";
+                    trace.authorityState = "LOCAL_ONLY";
+                    trace.fallback = true;
+                    toast("DECISION_DENIED (CT112 local_only): auxiliary context only");
+                  } else if (st === "access_denied") {
+                    trace.executedMode = "local";
+                    trace.authorityState = "UNAUTHORIZED";
+                    trace.fallback = true;
+                    toast("ACCESS_DENIED: unauthorized profile for requested scope");
+                  } else if (st === "online") {
+                    trace.executedMode = requestedMode;
+                    trace.authorityState = "ONLINE";
+                    trace.fallback = false;
+                  } else if (st === "skipped") {
+                    trace.executedMode = "local";
+                    trace.authorityState = "LOCAL_ONLY";
+                    trace.fallback = false;
+                    trace.detail = "Fast Path local (short/simple query)";
+                  } else {
+                    trace.executedMode = "local";
+                    trace.authorityState = "OFFLINE";
+                    trace.fallback = true;
+                    toast(`Federation unavailable (${requestedMode}); falling back to local`);
+                  }
+                  if (fedData?.context) fedContext = fedData.context;
+                } else {
+                  this.federationStatus.online = false;
+                  this.federationStatus.state = (fedRes.status === 401 || fedRes.status === 403) ? "UNAUTHORIZED" : "OFFLINE";
+                  trace.executedMode = "local";
+                  trace.authorityState = this.federationStatus.state;
+                  trace.fallback = true;
+                  trace.detail = `Federation HTTP ${fedRes.status}; fell back to local`;
+                  toast(`Federation HTTP ${fedRes.status}; falling back to local`);
+                }
+              } catch {
+                this.perf.fedMs = Math.round(performance.now() - tFed);
+                this.federationStatus.online = false;
+                this.federationStatus.state = "OFFLINE";
+                trace.executedMode = "local";
+                trace.authorityState = "OFFLINE";
+                trace.fallback = true;
+                trace.detail = "CT112 unreachable; fell back to local";
+              }
+            }
+          }
+          this.lastCognitiveTrace = trace;
+          this.syncInspectorControls();
+          this.perf.state = "Loading";
+          this.renderPerfPanel();
 
           if (lastUserMsg && rawQuery) {
             if (ragContext && fedContext) lastUserMsg.content = `${fedContext}\n\n---\n\n${ragContext}`;
@@ -5523,7 +5816,7 @@
         this.renderModelPicker();
         this.renderMessages();
         this.autoScrollChatBodyToBottom();
-        if (succeed) {
+        if (succeed || lastMessage.aborted) {
           this.sessionMode = true;
           this.syncInspectorControls();
           await this.persistCurrentSession();
@@ -5653,7 +5946,7 @@
       const headers = getHeaders();
       const meta = document.querySelector('meta[name="lia-session-token"]');
       const token = meta?.getAttribute("content") || "";
-      if (token && token !== "__LIA_SESSION_TOKEN__") {
+      if (token && !token.startsWith("__LIA_SESSION_")) {
         headers["x-lia-session-token"] = token;
       }
       return headers;
