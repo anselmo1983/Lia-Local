@@ -25,17 +25,17 @@
   </script>
   <style>
     /* =========================================================================
-       LIA Obsidian — Orchestrator of Local Intelligence (3-Layer Token System)
+       AFCertus — LIA Local AI (3-Layer Token System)
        Layer 1: Primitives (--p-*) -> Layer 2: Semantic -> Layer 3: Component
        ========================================================================= */
     :root {
-      /* Layer 1: Primitives — Obsidian Dark Surfaces */
-      --p-obsidian-lowest: #0A0F14;
-      --p-obsidian-canvas: #0F1419;
-      --p-obsidian-low: #181C21;
-      --p-obsidian-container: #1C2026;
-      --p-obsidian-high: #262A30;
-      --p-obsidian-highest: #31353B;
+      /* Layer 1: Primitives — AFCertus Dark Surfaces */
+      --p-obsidian-lowest: #0B0D12;
+      --p-obsidian-canvas: #0B0D12;
+      --p-obsidian-low: #14171E;
+      --p-obsidian-container: #1E2229;
+      --p-obsidian-high: #282D37;
+      --p-obsidian-highest: #343B49;
 
       /* Layer 1: Primitives — Light Alabaster Surfaces */
       --p-light-lowest: #FFFFFF;
@@ -45,26 +45,27 @@
       --p-light-high: #E5E8F0;
       --p-light-highest: #DFE2EA;
 
-      /* Layer 1: Primitives — Ink & Warm Outlines */
-      --p-ink-dark: #DFE2EA;
-      --p-ink-dark-secondary: #CBB9AC;
-      --p-ink-dark-muted: #B5A092;
-      --p-ink-light: #181C21;
-      --p-ink-light-secondary: #554337;
-      --p-ink-light-muted: #5D4A3D;
-      --p-outline-dark: #554337;
-      --p-outline-light: #887365;
-      --p-outline-variant-light: #DCC1B1;
+      /* Layer 1: Primitives — Platinum Ink & Cool Graphite Outlines */
+      --p-ink-dark: #E8EAEE;
+      --p-ink-dark-secondary: #C4CAD5;
+      --p-ink-dark-muted: #A7ADB8;
+      --p-ink-light: #161C27;
+      --p-ink-light-secondary: #364359;
+      --p-ink-light-muted: #4B566C;
+      --p-outline-dark: #586679;
+      --p-outline-light: #64748B;
+      --p-outline-variant-light: #CDD4E0;
       --p-white: #FFFFFF;
       --p-black: #000000;
 
-      /* Layer 1: Hardware Amber Accent */
-      --p-amber-glow: #E8822A;
-      --p-amber-bright: #FFB783;
-      --p-amber-on-primary: #4F2500;
-      --p-amber-light-primary: #944B00;
-      --p-amber-hc-dark: #FFC896;
-      --p-amber-hc-light: #693400;
+      /* Layer 1: AFC Blue Accent */
+      --p-afc-glow: #2563EB;
+      --p-afc-bright: #84ADFF;
+      --p-afc-on-primary: #FFFFFF;
+      --p-afc-dark-primary: #1D4ED8;
+      --p-afc-light-primary: #1744AB;
+      --p-afc-hc-dark: #ACCAFF;
+      --p-afc-hc-light: #0F2D6B;
 
       /* Layer 1: Semantic Status Primitives */
       --p-green-400: #4ADE80;
@@ -81,8 +82,8 @@
       --p-red-hc-light: #8B1515;
 
       /* Layer 1: Typography (100% Local / Zero CDN) */
-      --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      --font-mono: 'JetBrains Mono', ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
       --text-xs: 0.75rem;
       --text-sm: 0.8125rem;
       --text-base: 0.9375rem;
@@ -120,7 +121,7 @@
       --ease-out: cubic-bezier(0.2, 0, 0, 1);
     }
 
-    /* Layer 2: Semantic — LIA Obsidian Dark Theme (Default) */
+    /* Layer 2: Semantic — AFCertus Dark Theme (Default) */
     :root,
     [data-theme="dark"] {
       color-scheme: dark;
@@ -131,37 +132,37 @@
       --bg-elevated: var(--p-obsidian-high);
       --bg-highest: var(--p-obsidian-highest);
       --bg-code: var(--p-obsidian-lowest);
-      --bg-hover: rgba(223, 226, 234, 0.06);
-      --bg-active: rgba(232, 130, 42, 0.14);
+      --bg-hover: rgba(232, 234, 238, 0.06);
+      --bg-active: rgba(37, 99, 235, 0.14);
       --fg-primary: var(--p-ink-dark);
       --fg-secondary: var(--p-ink-dark-secondary);
       --fg-muted: var(--p-ink-dark-muted);
-      --accent: var(--p-amber-glow);
-      --accent-text: var(--p-amber-bright);
-      --accent-soft: rgba(232, 130, 42, 0.14);
+      --accent: var(--p-afc-glow);
+      --accent-text: var(--p-afc-bright);
+      --accent-soft: rgba(37, 99, 235, 0.14);
       --status-success: var(--p-green-400);
       --status-success-soft: rgba(74, 222, 128, 0.14);
       --status-warning: var(--p-yellow-400);
       --status-warning-soft: rgba(251, 191, 36, 0.14);
       --status-danger: var(--p-red-400);
       --danger-soft: rgba(251, 127, 127, 0.14);
-      --border-subtle: rgba(85, 67, 55, 0.35);
-      --border-default: rgba(85, 67, 55, 0.58);
-      --border-strong: rgba(255, 183, 131, 0.45);
-      --focus-ring: var(--p-amber-bright);
-      --backdrop: rgba(10, 15, 20, 0.72);
-      --specular-top: inset 0 1px 0 rgba(255, 183, 131, 0.08);
+      --border-subtle: rgba(88, 102, 121, 0.38);
+      --border-default: rgba(88, 102, 121, 0.82);
+      --border-strong: rgba(132, 173, 255, 0.45);
+      --focus-ring: var(--p-afc-bright);
+      --backdrop: rgba(11, 13, 18, 0.72);
+      --specular-top: inset 0 1px 0 rgba(132, 173, 255, 0.08);
       --shadow-composer: 0 18px 44px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.36);
       --shadow-popover: 0 22px 54px rgba(0, 0, 0, 0.68);
       --code-kw: #93C5FD;
       --code-str: #86EFAC;
       --code-num: #FFB783;
-      --code-com: #B5A092;
+      --code-com: var(--p-ink-dark-muted);
       --code-fn: #DDD6FE;
 
       /* Layer 3: Component Tokens */
-      --btn-primary-bg: var(--p-amber-glow);
-      --btn-primary-fg: var(--p-amber-on-primary);
+      --btn-primary-bg: var(--p-afc-glow);
+      --btn-primary-fg: var(--p-afc-on-primary);
       --btn-secondary-bg: var(--bg-surface);
       --btn-secondary-fg: var(--fg-primary);
       --btn-secondary-border: var(--border-default);
@@ -178,7 +179,7 @@
       --toast-fg: var(--fg-primary);
     }
 
-    /* Layer 2: Semantic — LIA Obsidian Light Theme */
+    /* Layer 2: Semantic — AFCertus Light Theme */
     [data-theme="light"] {
       color-scheme: light;
       --bg-canvas: var(--p-light-canvas);
@@ -189,13 +190,13 @@
       --bg-highest: var(--p-light-highest);
       --bg-code: var(--p-light-low);
       --bg-hover: rgba(24, 28, 33, 0.055);
-      --bg-active: rgba(148, 75, 0, 0.1);
+      --bg-active: rgba(23, 68, 171, 0.1);
       --fg-primary: var(--p-ink-light);
       --fg-secondary: var(--p-ink-light-secondary);
       --fg-muted: var(--p-ink-light-muted);
-      --accent: var(--p-amber-glow);
-      --accent-text: var(--p-amber-light-primary);
-      --accent-soft: rgba(232, 130, 42, 0.12);
+      --accent: var(--p-afc-glow);
+      --accent-text: var(--p-afc-light-primary);
+      --accent-soft: rgba(37, 99, 235, 0.12);
       --status-success: var(--p-green-700);
       --status-success-soft: rgba(20, 108, 50, 0.1);
       --status-warning: var(--p-yellow-800);
@@ -205,7 +206,7 @@
       --border-subtle: var(--p-outline-variant-light);
       --border-default: var(--p-outline-light);
       --border-strong: var(--p-ink-light-secondary);
-      --focus-ring: var(--p-amber-light-primary);
+      --focus-ring: var(--p-afc-light-primary);
       --backdrop: rgba(24, 28, 33, 0.36);
       --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
       --shadow-composer: 0 12px 32px rgba(24, 28, 33, 0.08), 0 1px 3px rgba(24, 28, 33, 0.05);
@@ -213,15 +214,15 @@
       --code-kw: #1D4ED8;
       --code-str: #15803D;
       --code-num: #944B00;
-      --code-com: #5D4A3D;
+      --code-com: var(--p-ink-light-muted);
       --code-fn: #6D28D9;
 
       /* Layer 3: Component Overrides */
-      --btn-primary-bg: var(--p-amber-light-primary);
+      --btn-primary-bg: var(--p-afc-light-primary);
       --btn-primary-fg: var(--p-white);
-      --send-btn-bg: var(--p-amber-glow);
-      --send-btn-fg: #542800;
-      --send-btn-hover-bg: var(--p-amber-light-primary);
+      --send-btn-bg: var(--p-afc-glow);
+      --send-btn-fg: var(--p-white);
+      --send-btn-hover-bg: var(--p-afc-light-primary);
       --send-btn-hover-fg: var(--p-white);
       --input-bg: var(--p-light-lowest);
     }
@@ -260,18 +261,18 @@
         --bg-elevated: #1C1C1C;
         --bg-highest: #262626;
         --fg-primary: #FFFFFF;
-        --fg-secondary: #F0E6DE;
-        --fg-muted: #DDD0C5;
-        --accent: var(--p-amber-hc-dark);
-        --accent-text: var(--p-amber-hc-dark);
+        --fg-secondary: #E8EAEE;
+        --fg-muted: #CBD2DF;
+        --accent: var(--p-afc-hc-dark);
+        --accent-text: var(--p-afc-hc-dark);
         --status-success: var(--p-green-hc-dark);
         --status-warning: var(--p-yellow-hc-dark);
         --status-danger: var(--p-red-hc-dark);
         --border-subtle: rgba(255, 255, 255, 0.38);
         --border-default: rgba(255, 255, 255, 0.65);
         --border-strong: #FFFFFF;
-        --focus-ring: var(--p-amber-hc-dark);
-        --btn-primary-bg: var(--p-amber-hc-dark);
+        --focus-ring: var(--p-afc-hc-dark);
+        --btn-primary-bg: var(--p-afc-hc-dark);
         --btn-primary-fg: #000000;
       }
 
@@ -283,10 +284,10 @@
         --bg-elevated: #EBEBEB;
         --bg-highest: #E0E0E0;
         --fg-primary: #000000;
-        --fg-secondary: #1F1814;
-        --fg-muted: #362A22;
-        --accent: var(--p-amber-hc-light);
-        --accent-text: var(--p-amber-hc-light);
+        --fg-secondary: #1B2537;
+        --fg-muted: #283653;
+        --accent: var(--p-afc-hc-light);
+        --accent-text: var(--p-afc-hc-light);
         --status-success: var(--p-green-hc-light);
         --status-warning: var(--p-yellow-hc-light);
         --status-danger: var(--p-red-hc-light);
@@ -294,7 +295,7 @@
         --border-default: rgba(0, 0, 0, 0.65);
         --border-strong: #000000;
         --focus-ring: #000000;
-        --btn-primary-bg: var(--p-amber-hc-light);
+        --btn-primary-bg: var(--p-afc-hc-light);
         --btn-primary-fg: #FFFFFF;
         --input-bg: #FFFFFF;
       }
@@ -474,7 +475,7 @@
       z-index: 1;
     }
 
-    /* Unified LIA Obsidian App Shell Header */
+    /* AFCertus LIA Local App Shell Header */
     .chat-header {
       height: var(--topbar-height);
       min-height: var(--topbar-height);
@@ -533,7 +534,7 @@
       height: 8px;
       border-radius: var(--radius-pill);
       background-color: var(--accent);
-      box-shadow: 0 0 10px rgba(232, 130, 42, 0.55);
+      box-shadow: 0 0 10px rgba(37, 99, 235, 0.55);
       flex-shrink: 0;
     }
 
@@ -2085,8 +2086,8 @@
     }
 
     .send-btn:not(:disabled):hover {
-      background-color: var(--send-btn-hover-bg, var(--p-amber-dark-primary));
-      color: var(--send-btn-hover-fg, var(--p-amber-on-primary));
+      background-color: var(--send-btn-hover-bg, var(--p-afc-dark-primary));
+      color: var(--send-btn-hover-fg, var(--p-afc-on-primary));
     }
 
     .send-btn.stop-btn {
@@ -2634,6 +2635,72 @@
         min-height: 36px;
       }
     }
+
+    /* AFCERTUS endorsement and circuit motif (decorative; not the official logo). */
+    .brand-lockup { display: grid; gap: 2px; line-height: 1.16; }
+    .brand-endorsement {
+      color: var(--accent-text);
+      font-family: var(--font-mono);
+      font-size: clamp(.55rem, 2.5vw, .625rem);
+      font-weight: 650;
+      letter-spacing: .16em;
+      line-height: 1;
+      white-space: nowrap;
+    }
+    .brand-dot {
+      width: 13px;
+      height: 13px;
+      border-radius: 3px;
+      position: relative;
+      background: transparent;
+      border: 1px solid var(--accent-text);
+      transform: rotate(45deg);
+      box-shadow: 0 0 12px rgba(37, 99, 235, .34);
+    }
+    .brand-dot::after {
+      content: "";
+      position: absolute;
+      inset: 3px;
+      border: 1px solid var(--accent-text);
+      border-radius: 1px;
+    }
+    .topbar, .chat-header {
+      background-image: linear-gradient(to right, transparent, rgba(37, 99, 235, .36), transparent);
+      background-size: 100% 1px;
+      background-position: center bottom;
+      background-repeat: no-repeat;
+    }
+    @media (forced-colors: active) {
+      .brand-dot, .brand-dot::after { border-color: ButtonText; }
+      .topbar, .chat-header { background-image: none; }
+    }
+
+    /* Keep portfolio lockup and real controls on separate rows on narrow screens. */
+    @media (max-width: 740px) {
+      :root { --topbar-height: 94px; }
+      :root:has(.mode-chips:not(:empty)) { --topbar-height: 121px; }
+      .chat-header {
+        height: auto;
+        flex-shrink: 0;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-rows: auto auto;
+        column-gap: 8px;
+        row-gap: 4px;
+        padding: 6px 10px;
+      }
+      .header-center { justify-content: flex-end; flex-wrap: wrap; }
+      .header-right {
+        grid-column: 1 / -1;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        column-gap: 5px;
+        row-gap: 4px;
+      }
+      .header-right > .new-session-pill > span:last-child { display: none; }
+      .header-right > .new-session-pill { min-width: 32px; justify-content: center; padding: 0 8px; }
+      .header-center nav [role="tab"] { padding-inline: 9px; }
+      .mode-chips { flex-flow: row wrap; justify-content: flex-end; }
+    }
   </style>
 </head>
 
@@ -2641,10 +2708,10 @@
   <a class="skip-link" href="#main-content">Skip to workspace</a>
 
   <div id="app-shell" class="app-shell">
-    <!-- Subtle 60fps Ambient Hardware Amber Halo (pauses on document.hidden & reduced-motion) -->
+    <!-- Subtle 60fps Ambient AFC Blue Halo (pauses on document.hidden & reduced-motion) -->
     <canvas id="lia-ambient-field" class="lia-ambient-field" aria-hidden="true"></canvas>
 
-    <!-- Unified LIA Obsidian App Shell Header -->
+    <!-- AFCertus LIA Local App Shell Header -->
     <header class="chat-header">
       <div class="header-left">
         <button type="button" id="rail-toggle-btn" class="icon-btn" aria-label="Toggle sessions rail"
@@ -2655,9 +2722,9 @@
             <path d="M9 4v16" />
           </svg>
         </button>
-        <a href="/playground" class="brand" aria-label="LIA Local AI Playground">
+        <a href="/playground" class="brand" aria-label="AFCertus · LIA Local AI Playground">
           <span class="brand-dot" aria-hidden="true"></span>
-          <span class="brand-title">LIA Local AI</span>
+          <span class="brand-lockup"><span class="brand-title">LIA Local AI</span><span class="brand-endorsement" aria-hidden="true">AFCERTUS</span></span>
         </a>
       </div>
 
@@ -4158,15 +4225,15 @@
           if (isLight) {
             const a0 = (0.11 + pulse * 0.22) * baseScale;
             const a1 = (0.28 + pulse * 0.12) * baseScale;
-            grad.addColorStop(0, `rgba(232, 130, 42, ${a0.toFixed(3)})`);
-            grad.addColorStop(0.55, `rgba(223, 226, 234, ${a1.toFixed(3)})`);
+            grad.addColorStop(0, `rgba(37, 99, 235, ${a0.toFixed(3)})`);
+            grad.addColorStop(0.55, `rgba(232, 234, 238, ${a1.toFixed(3)})`);
             grad.addColorStop(1, "rgba(248, 249, 255, 0)");
           } else {
             const a0 = (0.09 + pulse * 0.22) * baseScale;
             const a1 = (0.08 + pulse * 0.06) * baseScale;
-            grad.addColorStop(0, `rgba(232, 130, 42, ${a0.toFixed(3)})`);
-            grad.addColorStop(0.55, `rgba(49, 53, 59, ${a1.toFixed(3)})`);
-            grad.addColorStop(1, "rgba(15, 20, 25, 0)");
+            grad.addColorStop(0, `rgba(37, 99, 235, ${a0.toFixed(3)})`);
+            grad.addColorStop(0.55, `rgba(15, 45, 107, ${a1.toFixed(3)})`);
+            grad.addColorStop(1, "rgba(11, 13, 18, 0)");
           }
           ctx.fillStyle = grad;
           ctx.fillRect(0, 0, width, height);

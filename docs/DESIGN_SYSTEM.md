@@ -1,5 +1,7 @@
 # LIA Obsidian — Design System Specification
 
+> Current portfolio palette: [AFCertus identity](AFCERTUS_PORTFOLIO.md). The token architecture and interaction guidance below still apply; legacy amber examples are historical.
+
 Canonical visual, interaction, accessibility, and performance contract for the **LIA Local AI — Orchestrator of Local Intelligence** Web UI ([playground.html](../assets/playground.html) and [arena.html](../assets/arena.html)).
 
 ## 1. Aesthetic Direction & Core Principles
