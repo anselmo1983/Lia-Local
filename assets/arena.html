@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="data:;base64,iVBORw0KGgo=">
-  <title>LIA Local AI · Arena</title>
+  <title>LIA Local AI · Arena · by AFCertus</title>
   <script>
     (function () {
       try {
@@ -24,46 +24,46 @@
   </script>
   <style>
     /* =========================================================================
-       LIA Obsidian — Shared 3-Layer Token Architecture
+       LIA Local AI · by AFCertus — Official AFCertus 3-Layer Token System
        Layer 1: Primitives (--p-*) -> Layer 2: Semantic -> Layer 3: Component
        ========================================================================= */
     :root {
-      /* Layer 1: Primitives — Obsidian Dark Surfaces */
-      --p-obsidian-lowest: #0A0F14;
-      --p-obsidian-canvas: #0F1419;
-      --p-obsidian-low: #181C21;
-      --p-obsidian-container: #1C2026;
-      --p-obsidian-high: #262A30;
-      --p-obsidian-highest: #31353B;
+      /* Layer 1: Primitives — Dark Carvão Profundo & Grafite Técnico */
+      --p-dark-lowest: #07090D;
+      --p-dark-canvas: #0B0D12;
+      --p-dark-low: #13171F;
+      --p-dark-container: #1E2229;
+      --p-dark-high: #262B34;
+      --p-dark-highest: #313742;
 
-      /* Layer 1: Primitives — Light Alabaster Surfaces */
+      /* Layer 1: Primitives — Light Alumínio / Platina Clara */
       --p-light-lowest: #FFFFFF;
-      --p-light-canvas: #F8F9FF;
-      --p-light-low: #F0F4FC;
-      --p-light-container: #EBEEF6;
-      --p-light-high: #E5E8F0;
-      --p-light-highest: #DFE2EA;
+      --p-light-canvas: #F4F6FA;
+      --p-light-low: #ECEFF5;
+      --p-light-container: #E4E8F0;
+      --p-light-high: #DCE1EB;
+      --p-light-highest: #D2D8E4;
 
-      /* Layer 1: Primitives — Ink & Warm Outlines */
-      --p-ink-dark: #DFE2EA;
-      --p-ink-dark-secondary: #CBB9AC;
-      --p-ink-dark-muted: #B5A092;
-      --p-ink-light: #181C21;
-      --p-ink-light-secondary: #554337;
-      --p-ink-light-muted: #5D4A3D;
-      --p-outline-dark: #554337;
-      --p-outline-light: #887365;
-      --p-outline-variant-light: #DCC1B1;
+      /* Layer 1: Primitives — Ink & Technical Borders */
+      --p-ink-dark: #E8EAEE;
+      --p-ink-dark-secondary: #A7ADB8;
+      --p-ink-dark-muted: #A7ADB8;
+      --p-ink-light: #0B0D12;
+      --p-ink-light-secondary: #475060;
+      --p-ink-light-muted: #475060;
+      --p-outline-dark: #343B48;
+      --p-outline-light: #687385;
+      --p-outline-variant-light: #C5CCD9;
       --p-white: #FFFFFF;
       --p-black: #000000;
 
-      /* Layer 1: Hardware Amber Accent */
-      --p-amber-glow: #E8822A;
-      --p-amber-bright: #FFB783;
-      --p-amber-on-primary: #4F2500;
-      --p-amber-light-primary: #944B00;
-      --p-amber-hc-dark: #FFC896;
-      --p-amber-hc-light: #693400;
+      /* Layer 1: Official AFCertus Blue Accent */
+      --p-afc-blue: #2563EB;
+      --p-afc-blue-bright: #60A5FA;
+      --p-afc-blue-deep: #0F2D6B;
+      --p-afc-on-bright: #081838;
+      --p-afc-hc-dark: #93C5FD;
+      --p-afc-hc-light: #0A2256;
 
       /* Layer 1: Semantic Status Primitives */
       --p-green-400: #4ADE80;
@@ -114,48 +114,52 @@
       --ease-out: cubic-bezier(0.2, 0, 0, 1);
     }
 
-    /* Layer 2: Semantic — LIA Obsidian Dark Theme (Default) */
+    /* Layer 2: Semantic — AFCertus Dark Theme (Default) */
     :root,
     [data-theme="dark"] {
       color-scheme: dark;
-      --bg-canvas: var(--p-obsidian-canvas);
-      --bg-lowest: var(--p-obsidian-lowest);
-      --bg-rail: var(--p-obsidian-low);
-      --bg-surface: var(--p-obsidian-container);
-      --bg-elevated: var(--p-obsidian-high);
-      --bg-highest: var(--p-obsidian-highest);
-      --bg-code: var(--p-obsidian-lowest);
-      --bg-hover: rgba(223, 226, 234, 0.06);
-      --bg-active: rgba(232, 130, 42, 0.14);
+      --bg-canvas: var(--p-dark-canvas);
+      --bg-lowest: var(--p-dark-lowest);
+      --bg-rail: var(--p-dark-low);
+      --bg-surface: var(--p-dark-container);
+      --bg-elevated: var(--p-dark-high);
+      --bg-highest: var(--p-dark-highest);
+      --bg-code: var(--p-dark-lowest);
+      --bg-hover: rgba(232, 234, 238, 0.06);
+      --bg-active: rgba(37, 99, 235, 0.16);
       --fg-primary: var(--p-ink-dark);
       --fg-secondary: var(--p-ink-dark-secondary);
       --fg-muted: var(--p-ink-dark-muted);
-      --accent: var(--p-amber-glow);
-      --accent-text: var(--p-amber-bright);
-      --accent-soft: rgba(232, 130, 42, 0.14);
+      --accent: var(--p-afc-blue);
+      --accent-text: var(--p-afc-blue-bright);
+      --accent-soft: rgba(37, 99, 235, 0.16);
       --status-success: var(--p-green-400);
       --status-success-soft: rgba(74, 222, 128, 0.14);
       --status-warning: var(--p-yellow-400);
       --status-warning-soft: rgba(251, 191, 36, 0.14);
       --status-danger: var(--p-red-400);
       --danger-soft: rgba(251, 127, 127, 0.14);
-      --border-subtle: rgba(85, 67, 55, 0.35);
-      --border-default: rgba(85, 67, 55, 0.58);
-      --border-strong: rgba(255, 183, 131, 0.45);
-      --focus-ring: var(--p-amber-bright);
-      --backdrop: rgba(10, 15, 20, 0.72);
-      --specular-top: inset 0 1px 0 rgba(255, 183, 131, 0.08);
-      --shadow-composer: 0 18px 44px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.36);
-      --shadow-popover: 0 22px 54px rgba(0, 0, 0, 0.68);
-      --code-kw: #93C5FD;
+      --border-subtle: rgba(52, 59, 72, 0.6);
+      --border-default: rgba(52, 59, 72, 0.72);
+      --border-strong: rgba(96, 165, 250, 0.5);
+      --focus-ring: var(--p-afc-blue);
+      --backdrop: rgba(7, 9, 13, 0.76);
+      --specular-top: inset 0 1px 0 rgba(96, 165, 250, 0.1);
+      --shadow-composer: 0 18px 44px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.4);
+      --shadow-popover: 0 22px 54px rgba(0, 0, 0, 0.7);
+      --code-kw: #60A5FA;
       --code-str: #86EFAC;
-      --code-num: #FFB783;
-      --code-com: #B5A092;
+      --code-num: #93C5FD;
+      --code-com: #A7ADB8;
       --code-fn: #DDD6FE;
 
       /* Layer 3: Component Tokens */
-      --btn-primary-bg: var(--p-amber-glow);
-      --btn-primary-fg: var(--p-amber-on-primary);
+      --btn-primary-bg: var(--p-afc-blue);
+      --btn-primary-fg: var(--p-white);
+      --send-btn-bg: var(--p-afc-blue);
+      --send-btn-fg: var(--p-white);
+      --send-btn-hover-bg: var(--p-afc-blue-bright);
+      --send-btn-hover-fg: var(--p-afc-on-bright);
       --btn-secondary-bg: var(--bg-surface);
       --btn-secondary-fg: var(--fg-primary);
       --btn-secondary-border: var(--border-default);
@@ -172,7 +176,7 @@
       --toast-fg: var(--fg-primary);
     }
 
-    /* Layer 2: Semantic — LIA Obsidian Light Theme */
+    /* Layer 2: Semantic — AFCertus Light Theme (Alumínio / Platina Clara) */
     [data-theme="light"] {
       color-scheme: light;
       --bg-canvas: var(--p-light-canvas);
@@ -182,14 +186,14 @@
       --bg-elevated: var(--p-light-high);
       --bg-highest: var(--p-light-highest);
       --bg-code: var(--p-light-low);
-      --bg-hover: rgba(24, 28, 33, 0.055);
-      --bg-active: rgba(148, 75, 0, 0.1);
+      --bg-hover: rgba(11, 13, 18, 0.055);
+      --bg-active: rgba(37, 99, 235, 0.12);
       --fg-primary: var(--p-ink-light);
       --fg-secondary: var(--p-ink-light-secondary);
       --fg-muted: var(--p-ink-light-muted);
-      --accent: var(--p-amber-glow);
-      --accent-text: var(--p-amber-light-primary);
-      --accent-soft: rgba(232, 130, 42, 0.12);
+      --accent: var(--p-afc-blue);
+      --accent-text: var(--p-afc-blue-deep);
+      --accent-soft: rgba(37, 99, 235, 0.12);
       --status-success: var(--p-green-700);
       --status-success-soft: rgba(20, 108, 50, 0.1);
       --status-warning: var(--p-yellow-800);
@@ -199,23 +203,23 @@
       --border-subtle: var(--p-outline-variant-light);
       --border-default: var(--p-outline-light);
       --border-strong: var(--p-ink-light-secondary);
-      --focus-ring: var(--p-amber-light-primary);
-      --backdrop: rgba(24, 28, 33, 0.36);
+      --focus-ring: var(--p-afc-blue);
+      --backdrop: rgba(11, 13, 18, 0.36);
       --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-      --shadow-composer: 0 12px 32px rgba(24, 28, 33, 0.08), 0 1px 3px rgba(24, 28, 33, 0.05);
-      --shadow-popover: 0 18px 44px rgba(24, 28, 33, 0.14);
-      --code-kw: #1D4ED8;
+      --shadow-composer: 0 12px 32px rgba(11, 13, 18, 0.08), 0 1px 3px rgba(11, 13, 18, 0.05);
+      --shadow-popover: 0 18px 44px rgba(11, 13, 18, 0.14);
+      --code-kw: #0F2D6B;
       --code-str: #15803D;
-      --code-num: #944B00;
-      --code-com: #5D4A3D;
+      --code-num: #1D4ED8;
+      --code-com: #475060;
       --code-fn: #6D28D9;
 
       /* Layer 3: Component Overrides */
-      --btn-primary-bg: var(--p-amber-light-primary);
+      --btn-primary-bg: var(--p-afc-blue);
       --btn-primary-fg: var(--p-white);
-      --send-btn-bg: var(--p-amber-glow);
-      --send-btn-fg: #542800;
-      --send-btn-hover-bg: var(--p-amber-light-primary);
+      --send-btn-bg: var(--p-afc-blue);
+      --send-btn-fg: var(--p-white);
+      --send-btn-hover-bg: var(--p-afc-blue-deep);
       --send-btn-hover-fg: var(--p-white);
       --input-bg: var(--p-light-lowest);
     }
@@ -250,19 +254,21 @@
         --bg-elevated: #1C1C1C;
         --bg-highest: #262626;
         --fg-primary: #FFFFFF;
-        --fg-secondary: #F0E6DE;
-        --fg-muted: #DDD0C5;
-        --accent: var(--p-amber-hc-dark);
-        --accent-text: var(--p-amber-hc-dark);
+        --fg-secondary: #E8EAEE;
+        --fg-muted: #CBD2DF;
+        --accent: var(--p-afc-hc-dark);
+        --accent-text: var(--p-afc-hc-dark);
         --status-success: var(--p-green-hc-dark);
         --status-warning: var(--p-yellow-hc-dark);
         --status-danger: var(--p-red-hc-dark);
         --border-subtle: rgba(255, 255, 255, 0.38);
         --border-default: rgba(255, 255, 255, 0.65);
         --border-strong: #FFFFFF;
-        --focus-ring: var(--p-amber-hc-dark);
-        --btn-primary-bg: var(--p-amber-hc-dark);
+        --focus-ring: var(--p-afc-hc-dark);
+        --btn-primary-bg: var(--p-afc-hc-dark);
         --btn-primary-fg: #000000;
+        --send-btn-bg: var(--p-afc-hc-dark);
+        --send-btn-fg: #000000;
       }
 
       [data-theme="light"] {
@@ -273,10 +279,10 @@
         --bg-elevated: #EBEBEB;
         --bg-highest: #E0E0E0;
         --fg-primary: #000000;
-        --fg-secondary: #1F1814;
-        --fg-muted: #362A22;
-        --accent: var(--p-amber-hc-light);
-        --accent-text: var(--p-amber-hc-light);
+        --fg-secondary: #151B26;
+        --fg-muted: #242D3D;
+        --accent: var(--p-afc-hc-light);
+        --accent-text: var(--p-afc-hc-light);
         --status-success: var(--p-green-hc-light);
         --status-warning: var(--p-yellow-hc-light);
         --status-danger: var(--p-red-hc-light);
@@ -284,8 +290,10 @@
         --border-default: rgba(0, 0, 0, 0.65);
         --border-strong: #000000;
         --focus-ring: #000000;
-        --btn-primary-bg: var(--p-amber-hc-light);
+        --btn-primary-bg: var(--p-afc-hc-light);
         --btn-primary-fg: #FFFFFF;
+        --send-btn-bg: var(--p-afc-hc-light);
+        --send-btn-fg: #FFFFFF;
         --input-bg: #FFFFFF;
       }
     }
@@ -493,7 +501,7 @@
       height: 8px;
       border-radius: var(--radius-pill);
       background-color: var(--accent);
-      box-shadow: 0 0 10px rgba(232, 130, 42, 0.55);
+      box-shadow: 0 0 10px rgba(37, 99, 235, 0.55);
       flex-shrink: 0;
     }
 
@@ -1356,8 +1364,8 @@
     }
 
     .send-btn:not(:disabled):not(.is-locked):hover {
-      background-color: var(--send-btn-hover-bg, var(--p-amber-dark-primary));
-      color: var(--send-btn-hover-fg, var(--p-amber-on-primary));
+      background-color: var(--send-btn-hover-bg, var(--p-afc-blue-bright));
+      color: var(--send-btn-hover-fg, var(--p-afc-on-bright));
     }
 
     .send-btn:disabled { opacity: 0.35; }
@@ -1729,10 +1737,10 @@
       }
       if (btn) {
         const label = normalized === "system"
-          ? `Theme: System (${resolved === "dark" ? "LIA Obsidian" : "Alumínio Anodizado"}) — Switch to Dark`
+          ? `Theme: System (${resolved === "dark" ? "AFCertus Dark" : "Alumínio Platina"}) — Switch to Dark`
           : normalized === "dark"
-            ? "Theme: Dark (LIA Obsidian) — Switch to Light"
-            : "Theme: Light (Alumínio Anodizado) — Switch to System";
+            ? "Theme: Dark (AFCertus Dark) — Switch to Light"
+            : "Theme: Light (Alumínio Platina) — Switch to System";
         btn.setAttribute("aria-label", label);
         btn.setAttribute("title", label);
       }
@@ -1921,8 +1929,8 @@
         const modeName = this.themeMode === "system"
           ? `System (${this.theme})`
           : this.themeMode === "dark"
-            ? "Dark (LIA Obsidian)"
-            : "Light (Alumínio Anodizado)";
+            ? "Dark (AFCertus Dark)"
+            : "Light (Alumínio Platina)";
         announceStatus(`Theme set to ${modeName}`);
       },
 
