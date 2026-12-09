@@ -2,7 +2,7 @@ use super::*;
 
 use crate::utils::strip_think_tag;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use reqwest::RequestBuilder;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -369,8 +369,8 @@ pub fn openai_extract_chat_completions(data: &Value) -> Result<ChatCompletionsOu
                 call["function"]["arguments"].as_str(),
                 call["id"].as_str(),
             ) {
-                let arguments: Value = arguments.parse().with_context(|| {
-                    format!("Tool call '{name}' have non-JSON arguments '{arguments}'")
+                let arguments: Value = arguments.parse().map_err(|_| {
+                    anyhow!("OPENAI_TOOL_ARGUMENTS_INVALID: tool arguments were not valid JSON.")
                 })?;
                 tool_calls.push(ToolCall::new(
                     name.to_string(),
@@ -381,8 +381,11 @@ pub fn openai_extract_chat_completions(data: &Value) -> Result<ChatCompletionsOu
         }
     };
 
-    if text.is_empty() && tool_calls.is_empty() {
-        bail!("Invalid response data: {data}");
+    if text.trim().is_empty() && tool_calls.is_empty() {
+        if data["choices"][0]["finish_reason"].as_str() == Some("length") {
+            bail!("OPENAI_RESPONSE_TOKEN_LIMIT: The model reached its output token limit before providing a final answer. Increase the output token limit or request a shorter answer.");
+        }
+        bail!("OPENAI_RESPONSE_EMPTY: The provider returned no final answer or usable tool call.");
     }
     let text = if !reasoning.is_empty() {
         format!("<think>\n{reasoning}\n</think>\n\n{text}")
@@ -404,5 +407,78 @@ fn normalize_function_id(value: &str) -> Option<String> {
         None
     } else {
         Some(value.to_string())
+    }
+}
+
+#[cfg(test)]
+mod response_extraction_tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_only_at_token_limit_is_actionable_without_payload() {
+        let response = json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": {"content": "", "reasoning_content": "private reasoning marker"}
+            }]
+        });
+        let err = openai_extract_chat_completions(&response)
+            .err()
+            .expect("reasoning is not a final answer")
+            .to_string();
+        assert!(err.starts_with("OPENAI_RESPONSE_TOKEN_LIMIT:"));
+        assert!(err.contains("Increase the output token limit"));
+        assert!(!err.contains("private reasoning marker"));
+        assert!(!err.contains("choices"));
+    }
+
+    #[test]
+    fn empty_or_malformed_reply_has_a_sanitized_error() {
+        for response in [
+            json!({"choices":[{"finish_reason":"stop","message":{"content":"  ","reasoning":"private marker"}}]}),
+            json!({"unrecognized_field": "private marker"}),
+        ] {
+            let err = openai_extract_chat_completions(&response)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(err.starts_with("OPENAI_RESPONSE_EMPTY:"));
+            assert!(!err.contains("private marker"));
+        }
+    }
+
+    #[test]
+    fn final_content_and_usage_are_preserved_even_at_length() {
+        let out = openai_extract_chat_completions(&json!({
+            "id":"test-id","usage":{"prompt_tokens":1,"completion_tokens":2},
+            "choices":[{"finish_reason":"length","message":{"content":"visible result","reasoning_content":"reasoning"}}]
+        })).unwrap();
+        assert!(out.text.ends_with("visible result"));
+        assert_eq!(out.input_tokens, Some(1));
+        assert_eq!(out.output_tokens, Some(2));
+    }
+
+    #[test]
+    fn tool_only_completion_is_preserved_and_bad_args_are_redacted() {
+        let mut response = json!({
+            "choices":[{"finish_reason":"tool_calls","message":{
+                "tool_calls":[{"id":"id","function":{"name":"tool","arguments":"{\"x\":1}"}}]
+            }}]
+        });
+        assert_eq!(
+            openai_extract_chat_completions(&response)
+                .unwrap()
+                .tool_calls
+                .len(),
+            1
+        );
+        response["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+            json!("private args marker");
+        let err = openai_extract_chat_completions(&response)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.starts_with("OPENAI_TOOL_ARGUMENTS_INVALID:"));
+        assert!(!err.contains("private args marker"));
     }
 }
