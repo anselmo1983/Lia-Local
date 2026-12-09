@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="data:;base64,iVBORw0KGgo=">
-  <title>LIA Local AI · Arena</title>
+  <title>LIA Local AI · Arena · by AFCertus</title>
   <script>
     (function () {
       try {
@@ -24,47 +24,46 @@
   </script>
   <style>
     /* =========================================================================
-       LIA Obsidian — Shared 3-Layer Token Architecture
+       LIA Local AI · by AFCertus — Official AFCertus 3-Layer Token System
        Layer 1: Primitives (--p-*) -> Layer 2: Semantic -> Layer 3: Component
        ========================================================================= */
     :root {
-      /* Layer 1: Primitives — AFCertus Dark Surfaces */
-      --p-obsidian-lowest: #0B0D12;
-      --p-obsidian-canvas: #0B0D12;
-      --p-obsidian-low: #14171E;
-      --p-obsidian-container: #1E2229;
-      --p-obsidian-high: #282D37;
-      --p-obsidian-highest: #343B49;
+      /* Layer 1: Primitives — Dark Carvão Profundo & Grafite Técnico */
+      --p-dark-lowest: #07090D;
+      --p-dark-canvas: #0B0D12;
+      --p-dark-low: #13171F;
+      --p-dark-container: #1E2229;
+      --p-dark-high: #262B34;
+      --p-dark-highest: #313742;
 
-      /* Layer 1: Primitives — Light Alabaster Surfaces */
+      /* Layer 1: Primitives — Light Alumínio / Platina Clara */
       --p-light-lowest: #FFFFFF;
-      --p-light-canvas: #F8F9FF;
-      --p-light-low: #F0F4FC;
-      --p-light-container: #EBEEF6;
-      --p-light-high: #E5E8F0;
-      --p-light-highest: #DFE2EA;
+      --p-light-canvas: #F4F6FA;
+      --p-light-low: #ECEFF5;
+      --p-light-container: #E4E8F0;
+      --p-light-high: #DCE1EB;
+      --p-light-highest: #D2D8E4;
 
-      /* Layer 1: Primitives — Platinum Ink & Cool Graphite Outlines */
+      /* Layer 1: Primitives — Ink & Technical Borders */
       --p-ink-dark: #E8EAEE;
-      --p-ink-dark-secondary: #C4CAD5;
+      --p-ink-dark-secondary: #A7ADB8;
       --p-ink-dark-muted: #A7ADB8;
-      --p-ink-light: #161C27;
-      --p-ink-light-secondary: #364359;
-      --p-ink-light-muted: #4B566C;
-      --p-outline-dark: #586679;
-      --p-outline-light: #64748B;
-      --p-outline-variant-light: #CDD4E0;
+      --p-ink-light: #0B0D12;
+      --p-ink-light-secondary: #475060;
+      --p-ink-light-muted: #475060;
+      --p-outline-dark: #343B48;
+      --p-outline-light: #687385;
+      --p-outline-variant-light: #C5CCD9;
       --p-white: #FFFFFF;
       --p-black: #000000;
 
-      /* Layer 1: AFC Blue Accent */
-      --p-afc-glow: #2563EB;
-      --p-afc-bright: #84ADFF;
-      --p-afc-on-primary: #FFFFFF;
-      --p-afc-dark-primary: #1D4ED8;
-      --p-afc-light-primary: #1744AB;
-      --p-afc-hc-dark: #ACCAFF;
-      --p-afc-hc-light: #0F2D6B;
+      /* Layer 1: Official AFCertus Blue Accent */
+      --p-afc-blue: #2563EB;
+      --p-afc-blue-bright: #60A5FA;
+      --p-afc-blue-deep: #0F2D6B;
+      --p-afc-on-bright: #081838;
+      --p-afc-hc-dark: #93C5FD;
+      --p-afc-hc-light: #0A2256;
 
       /* Layer 1: Semantic Status Primitives */
       --p-green-400: #4ADE80;
@@ -81,8 +80,8 @@
       --p-red-hc-light: #8B1515;
 
       /* Layer 1: Typography (100% Local / Zero CDN) */
-      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, "SF Mono", Menlo, Consolas, monospace;
       --text-xs: 0.75rem;
       --text-sm: 0.8125rem;
       --text-base: 0.9375rem;
@@ -119,44 +118,48 @@
     :root,
     [data-theme="dark"] {
       color-scheme: dark;
-      --bg-canvas: var(--p-obsidian-canvas);
-      --bg-lowest: var(--p-obsidian-lowest);
-      --bg-rail: var(--p-obsidian-low);
-      --bg-surface: var(--p-obsidian-container);
-      --bg-elevated: var(--p-obsidian-high);
-      --bg-highest: var(--p-obsidian-highest);
-      --bg-code: var(--p-obsidian-lowest);
+      --bg-canvas: var(--p-dark-canvas);
+      --bg-lowest: var(--p-dark-lowest);
+      --bg-rail: var(--p-dark-low);
+      --bg-surface: var(--p-dark-container);
+      --bg-elevated: var(--p-dark-high);
+      --bg-highest: var(--p-dark-highest);
+      --bg-code: var(--p-dark-lowest);
       --bg-hover: rgba(232, 234, 238, 0.06);
-      --bg-active: rgba(37, 99, 235, 0.14);
+      --bg-active: rgba(37, 99, 235, 0.16);
       --fg-primary: var(--p-ink-dark);
       --fg-secondary: var(--p-ink-dark-secondary);
       --fg-muted: var(--p-ink-dark-muted);
-      --accent: var(--p-afc-glow);
-      --accent-text: var(--p-afc-bright);
-      --accent-soft: rgba(37, 99, 235, 0.14);
+      --accent: var(--p-afc-blue);
+      --accent-text: var(--p-afc-blue-bright);
+      --accent-soft: rgba(37, 99, 235, 0.16);
       --status-success: var(--p-green-400);
       --status-success-soft: rgba(74, 222, 128, 0.14);
       --status-warning: var(--p-yellow-400);
       --status-warning-soft: rgba(251, 191, 36, 0.14);
       --status-danger: var(--p-red-400);
       --danger-soft: rgba(251, 127, 127, 0.14);
-      --border-subtle: rgba(88, 102, 121, 0.38);
-      --border-default: rgba(88, 102, 121, 0.82);
-      --border-strong: rgba(132, 173, 255, 0.45);
-      --focus-ring: var(--p-afc-bright);
-      --backdrop: rgba(11, 13, 18, 0.72);
-      --specular-top: inset 0 1px 0 rgba(132, 173, 255, 0.08);
-      --shadow-composer: 0 18px 44px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.36);
-      --shadow-popover: 0 22px 54px rgba(0, 0, 0, 0.68);
-      --code-kw: #93C5FD;
+      --border-subtle: rgba(52, 59, 72, 0.6);
+      --border-default: rgba(52, 59, 72, 0.72);
+      --border-strong: rgba(96, 165, 250, 0.5);
+      --focus-ring: var(--p-afc-blue);
+      --backdrop: rgba(7, 9, 13, 0.76);
+      --specular-top: inset 0 1px 0 rgba(96, 165, 250, 0.1);
+      --shadow-composer: 0 18px 44px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.4);
+      --shadow-popover: 0 22px 54px rgba(0, 0, 0, 0.7);
+      --code-kw: #60A5FA;
       --code-str: #86EFAC;
-      --code-num: #FFB783;
-      --code-com: var(--p-ink-dark-muted);
+      --code-num: #93C5FD;
+      --code-com: #A7ADB8;
       --code-fn: #DDD6FE;
 
       /* Layer 3: Component Tokens */
-      --btn-primary-bg: var(--p-afc-glow);
-      --btn-primary-fg: var(--p-afc-on-primary);
+      --btn-primary-bg: var(--p-afc-blue);
+      --btn-primary-fg: var(--p-white);
+      --send-btn-bg: var(--p-afc-blue);
+      --send-btn-fg: var(--p-white);
+      --send-btn-hover-bg: var(--p-afc-blue-bright);
+      --send-btn-hover-fg: var(--p-afc-on-bright);
       --btn-secondary-bg: var(--bg-surface);
       --btn-secondary-fg: var(--fg-primary);
       --btn-secondary-border: var(--border-default);
@@ -173,7 +176,7 @@
       --toast-fg: var(--fg-primary);
     }
 
-    /* Layer 2: Semantic — AFCertus Light Theme */
+    /* Layer 2: Semantic — AFCertus Light Theme (Alumínio / Platina Clara) */
     [data-theme="light"] {
       color-scheme: light;
       --bg-canvas: var(--p-light-canvas);
@@ -183,13 +186,13 @@
       --bg-elevated: var(--p-light-high);
       --bg-highest: var(--p-light-highest);
       --bg-code: var(--p-light-low);
-      --bg-hover: rgba(24, 28, 33, 0.055);
-      --bg-active: rgba(23, 68, 171, 0.1);
+      --bg-hover: rgba(11, 13, 18, 0.055);
+      --bg-active: rgba(37, 99, 235, 0.12);
       --fg-primary: var(--p-ink-light);
       --fg-secondary: var(--p-ink-light-secondary);
       --fg-muted: var(--p-ink-light-muted);
-      --accent: var(--p-afc-glow);
-      --accent-text: var(--p-afc-light-primary);
+      --accent: var(--p-afc-blue);
+      --accent-text: var(--p-afc-blue-deep);
       --accent-soft: rgba(37, 99, 235, 0.12);
       --status-success: var(--p-green-700);
       --status-success-soft: rgba(20, 108, 50, 0.1);
@@ -200,23 +203,23 @@
       --border-subtle: var(--p-outline-variant-light);
       --border-default: var(--p-outline-light);
       --border-strong: var(--p-ink-light-secondary);
-      --focus-ring: var(--p-afc-light-primary);
-      --backdrop: rgba(24, 28, 33, 0.36);
+      --focus-ring: var(--p-afc-blue);
+      --backdrop: rgba(11, 13, 18, 0.36);
       --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-      --shadow-composer: 0 12px 32px rgba(24, 28, 33, 0.08), 0 1px 3px rgba(24, 28, 33, 0.05);
-      --shadow-popover: 0 18px 44px rgba(24, 28, 33, 0.14);
-      --code-kw: #1D4ED8;
+      --shadow-composer: 0 12px 32px rgba(11, 13, 18, 0.08), 0 1px 3px rgba(11, 13, 18, 0.05);
+      --shadow-popover: 0 18px 44px rgba(11, 13, 18, 0.14);
+      --code-kw: #0F2D6B;
       --code-str: #15803D;
-      --code-num: #944B00;
-      --code-com: var(--p-ink-light-muted);
+      --code-num: #1D4ED8;
+      --code-com: #475060;
       --code-fn: #6D28D9;
 
       /* Layer 3: Component Overrides */
-      --btn-primary-bg: var(--p-afc-light-primary);
+      --btn-primary-bg: var(--p-afc-blue);
       --btn-primary-fg: var(--p-white);
-      --send-btn-bg: var(--p-afc-glow);
+      --send-btn-bg: var(--p-afc-blue);
       --send-btn-fg: var(--p-white);
-      --send-btn-hover-bg: var(--p-afc-light-primary);
+      --send-btn-hover-bg: var(--p-afc-blue-deep);
       --send-btn-hover-fg: var(--p-white);
       --input-bg: var(--p-light-lowest);
     }
@@ -264,6 +267,8 @@
         --focus-ring: var(--p-afc-hc-dark);
         --btn-primary-bg: var(--p-afc-hc-dark);
         --btn-primary-fg: #000000;
+        --send-btn-bg: var(--p-afc-hc-dark);
+        --send-btn-fg: #000000;
       }
 
       [data-theme="light"] {
@@ -274,8 +279,8 @@
         --bg-elevated: #EBEBEB;
         --bg-highest: #E0E0E0;
         --fg-primary: #000000;
-        --fg-secondary: #1B2537;
-        --fg-muted: #283653;
+        --fg-secondary: #151B26;
+        --fg-muted: #242D3D;
         --accent: var(--p-afc-hc-light);
         --accent-text: var(--p-afc-hc-light);
         --status-success: var(--p-green-hc-light);
@@ -287,6 +292,8 @@
         --focus-ring: #000000;
         --btn-primary-bg: var(--p-afc-hc-light);
         --btn-primary-fg: #FFFFFF;
+        --send-btn-bg: var(--p-afc-hc-light);
+        --send-btn-fg: #FFFFFF;
         --input-bg: #FFFFFF;
       }
     }
@@ -444,7 +451,7 @@
       overflow: hidden;
     }
 
-    /* AFCertus LIA Local App Shell Header */
+    /* Unified LIA Obsidian App Shell Header */
     .topbar {
       display: grid;
       grid-template-columns: 1fr auto 1fr;
@@ -1357,8 +1364,8 @@
     }
 
     .send-btn:not(:disabled):not(.is-locked):hover {
-      background-color: var(--send-btn-hover-bg, var(--p-afc-dark-primary));
-      color: var(--send-btn-hover-fg, var(--p-afc-on-primary));
+      background-color: var(--send-btn-hover-bg, var(--p-afc-blue-bright));
+      color: var(--send-btn-hover-fg, var(--p-afc-on-bright));
     }
 
     .send-btn:disabled { opacity: 0.35; }
@@ -1509,72 +1516,6 @@
         min-height: 36px;
       }
     }
-
-    /* AFCERTUS endorsement and circuit motif (decorative; not the official logo). */
-    .brand-lockup { display: grid; gap: 2px; line-height: 1.16; }
-    .brand-endorsement {
-      color: var(--accent-text);
-      font-family: var(--font-mono);
-      font-size: clamp(.55rem, 2.5vw, .625rem);
-      font-weight: 650;
-      letter-spacing: .16em;
-      line-height: 1;
-      white-space: nowrap;
-    }
-    .brand-dot {
-      width: 13px;
-      height: 13px;
-      border-radius: 3px;
-      position: relative;
-      background: transparent;
-      border: 1px solid var(--accent-text);
-      transform: rotate(45deg);
-      box-shadow: 0 0 12px rgba(37, 99, 235, .34);
-    }
-    .brand-dot::after {
-      content: "";
-      position: absolute;
-      inset: 3px;
-      border: 1px solid var(--accent-text);
-      border-radius: 1px;
-    }
-    .topbar, .chat-header {
-      background-image: linear-gradient(to right, transparent, rgba(37, 99, 235, .36), transparent);
-      background-size: 100% 1px;
-      background-position: center bottom;
-      background-repeat: no-repeat;
-    }
-    @media (forced-colors: active) {
-      .brand-dot, .brand-dot::after { border-color: ButtonText; }
-      .topbar, .chat-header { background-image: none; }
-    }
-
-    /* Keep portfolio lockup and real controls on separate rows on narrow screens. */
-    @media (max-width: 740px) {
-      :root { --topbar-height: 94px; }
-      :root:has(.mode-chips:not(:empty)) { --topbar-height: 121px; }
-      .topbar {
-        height: auto;
-        flex-shrink: 0;
-        grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-rows: auto auto;
-        column-gap: 8px;
-        row-gap: 4px;
-        padding: 6px 10px;
-      }
-      .topbar-center { justify-content: flex-end; flex-wrap: wrap; }
-      .topbar-right {
-        grid-column: 1 / -1;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        column-gap: 5px;
-        row-gap: 4px;
-      }
-      .topbar-right > .new-session-pill > span:last-child { display: none; }
-      .topbar-right > .new-session-pill { min-width: 32px; justify-content: center; padding: 0 8px; }
-      .topbar-center nav [role="tab"] { padding-inline: 9px; }
-      .mode-chips { flex-flow: row wrap; justify-content: flex-end; }
-    }
   </style>
 </head>
 
@@ -1592,9 +1533,9 @@
             <rect x="14" y="14" width="7" height="7" rx="1.5" />
           </svg>
         </a>
-        <a href="/arena?num=2" class="brand" aria-label="AFCertus · LIA Local AI Arena">
+        <a href="/arena?num=2" class="brand" aria-label="LIA Local AI Arena">
           <span class="brand-dot" aria-hidden="true"></span>
-          <span class="brand-lockup"><span class="brand-name">LIA Local AI</span><span class="brand-endorsement" aria-hidden="true">AFCERTUS</span></span>
+          <span class="brand-name">LIA Local AI</span>
         </a>
       </div>
 
@@ -1796,10 +1737,10 @@
       }
       if (btn) {
         const label = normalized === "system"
-          ? `Theme: System (${resolved === "dark" ? "LIA Obsidian" : "Alumínio Anodizado"}) — Switch to Dark`
+          ? `Theme: System (${resolved === "dark" ? "AFCertus Dark" : "Alumínio Platina"}) — Switch to Dark`
           : normalized === "dark"
-            ? "Theme: Dark (LIA Obsidian) — Switch to Light"
-            : "Theme: Light (Alumínio Anodizado) — Switch to System";
+            ? "Theme: Dark (AFCertus Dark) — Switch to Light"
+            : "Theme: Light (Alumínio Platina) — Switch to System";
         btn.setAttribute("aria-label", label);
         btn.setAttribute("title", label);
       }
@@ -1988,8 +1929,8 @@
         const modeName = this.themeMode === "system"
           ? `System (${this.theme})`
           : this.themeMode === "dark"
-            ? "Dark (LIA Obsidian)"
-            : "Light (Alumínio Anodizado)";
+            ? "Dark (AFCertus Dark)"
+            : "Light (Alumínio Platina)";
         announceStatus(`Theme set to ${modeName}`);
       },
 
