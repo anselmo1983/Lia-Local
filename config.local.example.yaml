@@ -1,0 +1,15 @@
+# LIA Local AI — config local plug-and-play (sem segredos, sem baixar modelos).
+# Copie para ~/.config/lia-local-ai/aichat/config.yaml e ajuste o modelo
+# para um nome ja servido pelo seu endpoint local (fila/llama-swap, Ollama...).
+model: fila:qwen36-35b-poly-q2
+stream: true
+save: true
+clients:
+  - type: openai-compatible
+    name: fila
+    api_base: http://127.0.0.1:18095/v1
+    api_key: local-placeholder
+    models:
+      - name: qwen36-35b-poly-q2
+        max_input_tokens: 131072
+        supports_function_calling: true

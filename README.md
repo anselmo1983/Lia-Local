@@ -23,6 +23,29 @@
 
 ---
 
+## Restauracao plug-and-play (clone limpo, sem baixar modelos)
+
+```bash
+git clone https://github.com/anselmo1983/Lia-Local.git && cd Lia-Local
+# 1) Instalar a partir do bundle versionado mais recente (atomico, com backup/rollback)
+scripts/install-lia-local-ai.sh --dry-run --bundle "$(ls -t dist/*.tar.gz | head -1)"
+scripts/install-lia-local-ai.sh --install --bundle "$(ls -t dist/*.tar.gz | head -1)"
+#    Alternativa: compilar do fonte com scripts/build-release.sh e instalar o bundle gerado.
+# 2) Config local (aponte para um endpoint/modelo ja existente; nenhum download)
+mkdir -p ~/.config/lia-local-ai/aichat
+cp -n config.local.example.yaml ~/.config/lia-local-ai/aichat/config.yaml
+# 3) Servico de usuario (opcional)
+install -Dm644 deploy/systemd/lia-local-ai.service ~/.config/systemd/user/lia-local-ai.service
+systemctl --user daemon-reload && systemctl --user enable --now lia-local-ai
+# 4) Verificar (somente leitura, nao carrega modelo)
+scripts/verify.sh
+```
+
+Rollback: `scripts/install-lia-local-ai.sh --rollback`. Segredos e estado
+(sessões, chaves) vivem fora do Git, em `~/.config/lia-local-ai/`.
+
+---
+
 ## Upstream Reference — AIChat: All-in-one LLM CLI Tool
 
 [![CI](https://github.com/sigoden/aichat/actions/workflows/ci.yaml/badge.svg)](https://github.com/sigoden/aichat/actions/workflows/ci.yaml)

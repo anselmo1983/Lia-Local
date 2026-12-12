@@ -1,0 +1,17 @@
+[Unit]
+Description=LIA Local AI — Persistent Background Web & API Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-%h/.config/lia-local-ai/federation.env
+Type=simple
+ExecStart=%h/.local/bin/lia-local-ai --serve 127.0.0.1:18080 --no-browser
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
