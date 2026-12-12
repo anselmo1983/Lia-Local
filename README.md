@@ -13,6 +13,7 @@
 - **Native Distribution & Lifecycle (`scripts/lia-local-ai`, `scripts/build-release.sh`, `scripts/install-lia-local-ai.sh`):** Atomic user-space installation (`~/.local/bin/lia-local-ai-core`), zero silent fallback to `/usr/bin/aichat`, and SHA-256 verified rollback.
 
 ## Documentation Index
+- **Shared RAM and VRAM (Lia Local / Lia Studio):** [`docs/SHARED_MEMORY_GOVERNANCE.md`](docs/SHARED_MEMORY_GOVERNANCE.md)
 - **Architecture, Capabilities, Security, Performance & Runbook:** [`docs/ARCHITECTURE_AND_OPERATIONS.md`](docs/ARCHITECTURE_AND_OPERATIONS.md)
 - **GitOps, Branch Strategy, Release Process & S06 Traceability:** [`docs/GITOPS_GOVERNANCE.md`](docs/GITOPS_GOVERNANCE.md)
 - **Design System (LIA Obsidian):** [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md)
