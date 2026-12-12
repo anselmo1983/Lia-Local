@@ -25,6 +25,33 @@
 
 ## Restauracao plug-and-play (clone limpo, sem baixar modelos)
 
+### Pre-requisitos
+
+**Caminho recomendado — bundle versionado em `dist/` (sem compilar):**
+Linux x86_64, `bash`, `curl`, `tar` e `sha256sum`; `systemd --user` apenas
+se for usar o servico opcional. Nao exige toolchain Rust nem download de
+modelos: a config deve apontar para um endpoint/modelo ja existente.
+Bundle mais recente: `dist/lia-local-ai-0.30.0-lia.a25caad-linux-x86_64.tar.gz`
+(commit `a25caad`, SHA-256
+`bbafc4799a83dd46f929beeec7cf70b243c0c3be506f784a1873d53093d30422`,
+conferivel no `.sha256` ao lado e no `SHA256SUMS` interno do bundle).
+
+**Alternativa — compilar do fonte (`scripts/build-release.sh`):**
+toolchain Rust stable via rustup, com `~/.cargo/bin` no `PATH`
+(`export PATH="$HOME/.cargo/bin:$PATH"`; provado com cargo/rustc 1.100.1
+em 2026-12-12), linker C (`cc`/`gcc`) e `pkg-config`. O
+`cargo build --release --locked` precisa do cache de crates
+(`~/.cargo/registry`): na primeira compilacao ele baixa as dependencias
+do crates.io — sem rede e sem cache pre-populado (ou vendor), o build
+falha; nesse caso use o bundle versionado. Reserve espaco em disco para
+`target/` e para o cache de crates.
+
+**Verificacao:** `scripts/verify.sh` so sai com codigo 0 se launcher e
+core estiverem executaveis **e** o servidor responder em
+`127.0.0.1:${LIA_VERIFY_PORT:-18080}`; servidor fora = `FAIL` + exit 1.
+`scripts/verify.sh --no-server` e o opt-out explicito para checar so a
+instalacao offline.
+
 ```bash
 git clone https://github.com/anselmo1983/Lia-Local.git && cd Lia-Local
 # 1) Instalar a partir do bundle versionado mais recente (atomico, com backup/rollback)
